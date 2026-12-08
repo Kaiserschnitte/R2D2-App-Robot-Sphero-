@@ -320,9 +320,16 @@ $('#btnWaddle').onclick = () => { drive(0, lastHeading); const v = leg === 3 ? 0
 
 // ---------- Licht ----------
 const rgb = h => [1, 3, 5].map(i => parseInt(h.substr(i, 2), 16));
-$('#cFront').oninput = debounce(e => send(P.front(...rgb(e.target.value))), 80);
-$('#cBack').oninput = debounce(e => send(P.back(...rgb(e.target.value))), 80);
-document.querySelectorAll('[data-off]').forEach(b => b.onclick = () => send(b.dataset.off === 'front' ? P.front(0, 0, 0) : P.back(0, 0, 0)));
+const ledOn = { front: true, back: true };
+const ledCol = w => ledOn[w] ? rgb($(w === 'front' ? '#cFront' : '#cBack').value) : [0, 0, 0];
+const sendLed = w => send(w === 'front' ? P.front(...ledCol(w)) : P.back(...ledCol(w)));
+function setLedBtn(w) { const b = $('[data-off="' + w + '"]'); b.textContent = ledOn[w] ? 'aus' : 'an'; b.classList.toggle('sel', !ledOn[w]); }
+for (const w of ['front', 'back']) {
+  const pick = $(w === 'front' ? '#cFront' : '#cBack');
+  const go = debounce(() => { ledOn[w] = true; setLedBtn(w); sendLed(w); }, 80);
+  pick.oninput = go; pick.onchange = go;
+  $('[data-off="' + w + '"]').onclick = () => { ledOn[w] = !ledOn[w]; setLedBtn(w); sendLed(w); };
+}
 $('#holo').oninput = debounce(e => send(P.holo(+e.target.value)), 80);
 $('#logic').oninput = debounce(e => send(P.logic(+e.target.value)), 80);
 
@@ -359,8 +366,8 @@ function makeCtx(id) {
 }
 async function restore() {
   await send(P.dome(+$('#dome').value));
-  await send(P.front(...rgb($('#cFront').value)));
-  await send(P.back(...rgb($('#cBack').value)));
+  await sendLed('front');
+  await sendLed('back');
   await send(P.holo(+$('#holo').value));
   await send(P.logic(+$('#logic').value));
 }
