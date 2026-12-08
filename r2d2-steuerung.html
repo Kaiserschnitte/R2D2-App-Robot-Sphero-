@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>R2-D2 Steuerung</title>
+<meta name="claude:search" content="Fernsteuerung für einen Sphero R2-D2 Roboter direkt über Web-Bluetooth im Browser. Mit Touch-Joystick, Kuppeldrehung, Beinmodus, LED-Farben und Sound- und Animationsknöpfen. Dunkle, mobile Oberfläche im Stil eines Droiden-Bedienpults.">
+<style>
+/* VOICE: Bedienpult, sachlich. IDEA: Droiden-Fernsteuerung. PICTURE: großer Joystick.
+   COLOUR: tiefes Nachtblau, R2-Blau als Akzent, Rot für Stopp. TYPE: System-UI. LAYOUT: eine Spalte, Karten. */
+:root { --bg:#0a0f1a; --card:#121a2a; --line:#22304a; --txt:#e8eef7; --mut:#8a9ab3; --acc:#2f6fdb; --ok:#2ea043; --err:#e5534b; --warn:#d29922; }
+* { box-sizing:border-box; min-width:0; -webkit-tap-highlight-color:transparent; }
+body { margin:0; background:var(--bg); color:var(--txt); font:16px/1.4 system-ui,-apple-system,sans-serif; overflow-x:clip; }
+header { position:sticky; top:0; z-index:5; background:var(--bg); padding:12px 14px; padding-top:max(12px, env(safe-area-inset-top)); border-bottom:1px solid var(--line); display:flex; gap:10px; align-items:center; }
+header h1 { font-size:18px; margin:0; flex:1; }
+.dot { width:10px; height:10px; border-radius:50%; background:var(--mut); }
+.dot.on { background:var(--ok); } .dot.busy { background:var(--warn); } .dot.err { background:var(--err); }
+main { padding:12px; display:grid; gap:12px; max-width:560px; margin:auto; padding-bottom:40px; }
+section { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:14px; }
+h2 { font-size:14px; color:var(--mut); margin:0 0 10px; font-weight:600; }
+.row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+button { min-height:44px; background:#1b2539; color:var(--txt); border:1px solid var(--line); border-radius:12px; padding:10px 12px; font-size:15px; }
+button:active { transform:scale(.97); }
+button:focus-visible, input:focus-visible { outline:2px solid var(--acc); outline-offset:2px; }
+button.pri { background:var(--acc); border-color:var(--acc); font-weight:600; }
+button.stop { background:var(--err); border-color:var(--err); font-weight:700; }
+button.sel { border-color:var(--acc); box-shadow:inset 0 0 0 1px var(--acc); }
+label { color:var(--mut); font-size:14px; }
+input[type=range] { width:100%; accent-color:var(--acc); height:32px; }
+input[type=color] { width:56px; height:44px; border:none; background:none; padding:0; }
+.kv { display:grid; grid-template-columns:120px minmax(0,1fr); gap:10px; align-items:center; }
+#msg { font-size:14px; margin-top:8px; color:var(--mut); min-height:1.2em; }
+#msg.err { color:var(--err); }
+#joy { position:relative; width:min(260px,72vw); aspect-ratio:1; margin:4px auto 14px; border-radius:50%; background:radial-gradient(circle,#1a2640 0%,#0e1524 70%); border:1px solid var(--line); touch-action:none; }
+#joy::before { content:""; position:absolute; inset:50% 0 auto; border-top:1px dashed #2a3a58; }
+#joy::after { content:"vorne"; position:absolute; top:8px; width:100%; text-align:center; font-size:12px; color:var(--mut); }
+#knob { position:absolute; width:30%; aspect-ratio:1; left:35%; top:35%; border-radius:50%; background:radial-gradient(circle at 35% 30%,#6c9bf0,var(--acc) 60%,#1d4ea3); box-shadow:0 6px 16px #0009; pointer-events:none; }
+.grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(104px,1fr)); gap:6px; }
+.grid button { font-size:13px; padding:8px 6px; }
+.locked section:not(#conn) { opacity:.4; pointer-events:none; }
+.hint { font-size:13px; color:var(--mut); margin:8px 0 0; }
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body class="locked">
+<header><span id="dot" class="dot"></span><h1>R2-D2</h1><span id="state" style="color:var(--mut);font-size:14px">getrennt</span></header>
+<main>
+
+<section id="conn">
+  <h2>Verbindung</h2>
+  <div class="row">
+    <button id="btnConn" class="pri" style="flex:1">Mit R2-D2 verbinden</button>
+    <button id="btnDisc">Trennen</button>
+  </div>
+  <div id="msg"></div>
+  <ol id="log" style="font:12px/1.5 ui-monospace,Menlo,monospace;color:var(--mut);margin:8px 0 0;padding-left:0;list-style:none"></ol>
+  <p class="hint">Vorher die Sphero-App schließen und R2-D2 kurz schütteln, damit er wach ist. Im Auswahlfenster „D2-5BDC“ antippen.</p>
+</section>
+
+<section>
+  <h2>Bewegung</h2>
+  <div id="joy"><div id="knob"></div></div>
+  <div class="kv">
+    <label for="spd">Max. Tempo <span id="spdv">120</span></label><input id="spd" type="range" min="30" max="255" value="120">
+  </div>
+  <div class="row" style="margin-top:10px">
+    <button class="stop" id="btnStop" style="flex:1">STOPP</button>
+    <button id="btnAim">Vorne = jetzt</button>
+  </div>
+  <p class="hint">„Vorne = jetzt“: R2-D2 so hinstellen, dass er von dir wegschaut, dann tippen.</p>
+</section>
+
+<section>
+  <h2>Kuppel und Beine</h2>
+  <div class="kv">
+    <label for="dome">Kuppel <span id="domev">0</span>°</label><input id="dome" type="range" min="-160" max="180" value="0">
+  </div>
+  <div class="row" style="margin-top:10px">
+    <button id="domeC">Kuppel mittig</button>
+    <button data-leg="2">2 Beine</button>
+    <button data-leg="1" class="sel">3 Beine</button>
+    <button id="btnWaddle">Watscheln</button>
+  </div>
+</section>
+
+<section>
+  <h2>Licht</h2>
+  <div class="kv">
+    <label for="cFront">Front-LED</label><div class="row"><input id="cFront" type="color" value="#ff0000"><button data-off="front">aus</button></div>
+    <label for="cBack">Heck-LED</label><div class="row"><input id="cBack" type="color" value="#0055ff"><button data-off="back">aus</button></div>
+    <label for="holo">Holo-Projektor</label><input id="holo" type="range" min="0" max="255" value="0">
+    <label for="logic">Logik-Display</label><input id="logic" type="range" min="0" max="255" value="255">
+  </div>
+</section>
+
+<section>
+  <h2>Sounds</h2>
+  <div class="kv" style="margin-bottom:10px">
+    <label for="vol">Lautstärke</label><input id="vol" type="range" min="0" max="255" value="200">
+  </div>
+  <div id="sounds" class="grid"></div>
+  <div class="row" style="margin-top:8px"><button id="btnMute">Sound stoppen</button></div>
+</section>
+
+<section>
+  <h2>Animationen (mit Bewegung und Ton)</h2>
+  <div id="anims" class="grid"></div>
+</section>
+
+</main>
+<script>
+// Sphero API v2 – Paketaufbau (aus spherov2 nachgebaut und gegen dessen Bytes geprüft)
+const P = {
+  SVC_API: '00010001-574f-4f20-5370-6865726f2121',
+  CHR_API: '00010002-574f-4f20-5370-6865726f2121',
+  SVC_DFU: '00020001-574f-4f20-5370-6865726f2121',
+  CHR_DOS: '00020005-574f-4f20-5370-6865726f2121',
+  seq: 0,
+  build(did, cid, data = [], target = null) {
+    let flags = 0x0a; // Antwort erwünscht + Aktivität
+    const body = [];
+    if (target !== null) { flags |= 0x30; body.push(target, 0x01); }
+    body.unshift(flags);
+    body.push(did, cid, this.seq);
+    this.seq = (this.seq + 1) & 0xff;
+    body.push(...data);
+    let sum = 0; for (const b of body) sum += b;
+    body.push(~sum & 0xff);
+    const out = [0x8d];
+    for (const b of body) {
+      if (b === 0xab) out.push(0xab, 0x23);
+      else if (b === 0x8d) out.push(0xab, 0x05);
+      else if (b === 0xd8) out.push(0xab, 0x50);
+      else out.push(b);
+    }
+    out.push(0xd8);
+    return new Uint8Array(out);
+  },
+  u16: v => [(v >> 8) & 0xff, v & 0xff],
+  f32: v => { const b = new DataView(new ArrayBuffer(4)); b.setFloat32(0, v, false); return [...new Uint8Array(b.buffer)]; },
+  wake()            { return this.build(0x13, 0x0d); },
+  sleep()           { return this.build(0x13, 0x01); },
+  drive(speed, heading) {
+    let s = Math.round(speed), h = ((Math.round(heading) % 360) + 360) % 360, f = 0;
+    if (s < 0) { s = -s; h = (h + 180) % 360; f = 1; }
+    return this.build(0x16, 0x07, [Math.min(255, s), ...this.u16(h), f]);
+  },
+  resetYaw()        { return this.build(0x16, 0x06); },
+  dome(angle)       { return this.build(0x17, 0x0f, this.f32(Math.max(-160, Math.min(180, angle)))); },
+  leg(action)       { return this.build(0x17, 0x0d, [action]); }, // 0 stop,1 drei Beine,2 zwei Beine,3 watscheln
+  animation(id)     { return this.build(0x17, 0x05, this.u16(id), 0x11); },
+  sound(id)         { return this.build(0x1a, 0x07, [...this.u16(id), 0x01]); },
+  stopAudio()       { return this.build(0x1a, 0x0a); },
+  volume(v)         { return this.build(0x1a, 0x08, [v]); },
+  leds(mask, vals)  { return this.build(0x1a, 0x0e, [...this.u16(mask), ...vals]); },
+  front(r, g, b)    { return this.leds(0x0007, [r, g, b]); },
+  back(r, g, b)     { return this.leds(0x0070, [r, g, b]); },
+  holo(v)           { return this.leds(0x0080, [v]); },
+  logic(v)          { return this.leds(0x0008, [v]); },
+};
+if (typeof module !== 'undefined') module.exports = P;
+
+{
+const $ = s => document.querySelector(s);
+const msg = (t, err) => { const m = $('#msg'); m.textContent = t || ''; m.className = err ? 'err' : ''; };
+const setState = (t, cls) => { $('#state').textContent = t; $('#dot').className = 'dot ' + (cls || ''); };
+
+const SOUNDS = [
+  ['Hey', 2813], ['Hey 2', 2841], ['Fröhlich', 3302], ['Fröhlich 2', 3394], ['Ja!', 3439],
+  ['Aufgeregt', 2600], ['Aufgeregt 2', 2708], ['Lachen', 2919], ['Lachen 2', 2935],
+  ['Plappern', 1950], ['Plappern 2', 2061], ['Plappern 3', 2174], ['Genervt', 1910],
+  ['Negativ', 3101], ['Nein', 3172], ['Traurig', 3484], ['Traurig 2', 3608],
+  ['Alarm', 1737], ['Alarm 2', 1809], ['Schrei', 3797], ['Schrei 2', 3810],
+  ['Kurzschluss', 3825], ['Burnout', 1915], ['Hyperantrieb', 2586], ['Kopfdrehung', 2797],
+  ['Klappen', 1704], ['Motor', 2970], ['Getroffen', 1623], ['Umfallen', 1609]
+];
+const ANIMS = [
+  ['Alarm', 7], ['Wütend', 8], ['Achtung', 9], ['Frustriert', 10], ['Losfahren', 11],
+  ['Aufgeregt', 12], ['Suchen', 13], ['Kurzschluss', 14], ['Lachen', 15], ['Nein', 16],
+  ['Rückzug', 17], ['Feurig', 18], ['Verstanden', 19], ['Ja', 21], ['Scannen', 22],
+  ['Überrascht', 24], ['Verbeugen', 33], ['Neugierig', 35], ['Doppelblick', 36],
+  ['Glücklich', 40], ['Zittrig', 41], ['Traurig', 47], ['Ängstlich', 48], ['Schütteln', 43],
+  ['Spotten', 51], ['Flüstern', 52], ['Schreien', 53], ['Juhu', 54], ['Leerlauf 1', 25], ['Leerlauf 2', 26]
+];
+
+let dev = null, chr = null, queue = Promise.resolve(), connected = false;
+let pendingDrive = null, lastHeading = 0, leg = 1;
+
+function send(bytes) {
+  if (!chr) return Promise.resolve();
+  queue = queue.then(async () => {
+    for (let i = 0; i < bytes.length; i += 20) {
+      const part = bytes.slice(i, i + 20);
+      if (chr.writeValueWithResponse) await chr.writeValueWithResponse(part);
+      else await chr.writeValue(part);
+    }
+  }).catch(e => msg('Senden fehlgeschlagen: ' + e.message, true));
+  return queue;
+}
+
+// Fahrbefehle: nur der neueste zählt, damit sich nichts aufstaut
+let driveBusy = false;
+async function pumpDrive() {
+  if (driveBusy || !pendingDrive) return;
+  driveBusy = true;
+  while (pendingDrive) { const d = pendingDrive; pendingDrive = null; await send(P.drive(d.speed, d.heading)); }
+  driveBusy = false;
+}
+function drive(speed, heading) { pendingDrive = { speed, heading }; pumpDrive(); }
+
+function setConnected(on) {
+  connected = on;
+  document.body.classList.toggle('locked', !on);
+  setState(on ? 'verbunden' : 'getrennt', on ? 'on' : '');
+}
+
+const t0 = Date.now();
+function log(t, err) {
+  const li = document.createElement('li');
+  li.textContent = ((Date.now() - t0) / 1000).toFixed(1) + ' s  ' + t;
+  if (err) li.style.color = 'var(--err)';
+  $('#log').appendChild(li);
+}
+const withTimeout = (p, ms, what) => Promise.race([p,
+  new Promise((_, rej) => setTimeout(() => rej(new Error('Zeitüberschreitung bei: ' + what)), ms))]);
+async function step(what, fn, ms = 10000) {
+  log('→ ' + what);
+  try { const r = await withTimeout(Promise.resolve().then(fn), ms, what); log('✓ ' + what); return r; }
+  catch (e) { log('✗ ' + what + ': ' + (e.name || '') + ' ' + e.message, true); throw e; }
+}
+async function writeDos(c, data) {
+  try { await c.writeValueWithResponse(data); }
+  catch (e) { log('mit Antwort ging nicht, versuche ohne Antwort'); await c.writeValueWithoutResponse(data); }
+}
+async function connect() {
+  if (!navigator.bluetooth) { msg('Dieser Browser kann kein Web-Bluetooth. Bitte die Seite in Bluefy öffnen.', true); return; }
+  $('#log').innerHTML = '';
+  try {
+    msg(''); setState('suche …', 'busy');
+    if (!dev) {
+      dev = await step('Gerät auswählen', () => navigator.bluetooth.requestDevice({
+        filters: [{ namePrefix: 'D2-' }], optionalServices: [P.SVC_API, P.SVC_DFU] }), 120000);
+      dev.addEventListener('gattserverdisconnected', () => { chr = null; setConnected(false); log('Verbindung getrennt', true); msg('Verbindung verloren. Nochmal auf „Verbinden“ tippen.'); });
+    }
+    log('Gerät: ' + (dev.name || '?'));
+    setState('verbinde …', 'busy');
+    const gatt = await step('Bluetooth-Verbindung', () => dev.gatt.connect(), 15000);
+    const dfu = await step('Dienst 0002 holen', () => gatt.getPrimaryService(P.SVC_DFU));
+    const dos = await step('Anti-DoS-Merkmal holen', () => dfu.getCharacteristic(P.CHR_DOS));
+    await step('Handshake senden', () => writeDos(dos, new TextEncoder().encode('usetheforce...band')));
+    const api = await step('Dienst 0001 holen', () => gatt.getPrimaryService(P.SVC_API));
+    chr = await step('Befehls-Merkmal holen', () => api.getCharacteristic(P.CHR_API));
+    try { await step('Benachrichtigungen an', () => chr.startNotifications(), 5000); } catch (e) { /* nicht zwingend */ }
+    P.seq = 0;
+    await step('Aufwecken', () => send(P.wake()));
+    await new Promise(r => setTimeout(r, 400));
+    await step('3 Beine', () => send(P.leg(1)));
+    await send(P.volume(+$('#vol').value));
+    setConnected(true);
+    msg('Verbunden mit ' + (dev.name || 'R2-D2') + '.');
+  } catch (e) {
+    setState('fehler', 'err');
+    if (e.name === 'NotFoundError') { dev = null; msg('Kein Gerät gewählt.', true); }
+    else msg('Fehler: ' + e.message + ' – Protokoll unten bitte als Screenshot schicken.', true);
+    try { if (dev && dev.gatt.connected) dev.gatt.disconnect(); } catch (_) {}
+  }
+}
+async function disconnect() {
+  if (chr) { drive(0, lastHeading); await queue; }
+  if (dev && dev.gatt.connected) dev.gatt.disconnect();
+  chr = null; dev = null; setConnected(false);
+}
+$('#btnConn').onclick = connect;
+$('#btnDisc').onclick = disconnect;
+
+// ---------- Joystick ----------
+const joy = $('#joy'), knob = $('#knob');
+let dragging = false, cur = null, timer = null;
+function placeKnob(x, y) { knob.style.transform = `translate(${x}px, ${y}px)`; }
+function readJoy(e) {
+  const r = joy.getBoundingClientRect(), R = r.width / 2, max = R - knob.offsetWidth / 2;
+  let x = e.clientX - r.left - R, y = e.clientY - r.top - R;
+  const d = Math.hypot(x, y); if (d > max) { x *= max / d; y *= max / d; }
+  placeKnob(x, y);
+  const mag = Math.min(1, Math.hypot(x, y) / max);
+  const heading = Math.round((Math.atan2(x, -y) * 180 / Math.PI + 360) % 360);
+  cur = { heading, speed: mag < 0.12 ? 0 : Math.round(mag * +$('#spd').value) };
+}
+function tick() { if (cur) { if (cur.speed > 0) lastHeading = cur.heading; drive(cur.speed, cur.speed > 0 ? cur.heading : lastHeading); } }
+joy.addEventListener('pointerdown', e => {
+  if (!connected) return;
+  if (leg !== 1) { send(P.leg(1)); setLeg(1); }
+  dragging = true; joy.setPointerCapture(e.pointerId); readJoy(e); tick(); timer = setInterval(tick, 150);
+});
+joy.addEventListener('pointermove', e => { if (dragging) readJoy(e); });
+function release() { if (!dragging) return; dragging = false; clearInterval(timer); cur = null; placeKnob(0, 0); drive(0, lastHeading); }
+joy.addEventListener('pointerup', release);
+joy.addEventListener('pointercancel', release);
+$('#spd').oninput = e => $('#spdv').textContent = e.target.value;
+$('#btnStop').onclick = () => { release(); drive(0, lastHeading); send(P.leg(0)); };
+$('#btnAim').onclick = () => { lastHeading = 0; send(P.resetYaw()); msg('Ausrichtung gespeichert.'); };
+
+// ---------- Kuppel und Beine ----------
+const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
+const sendDome = debounce(v => send(P.dome(v)), 120);
+$('#dome').oninput = e => { $('#domev').textContent = e.target.value; sendDome(+e.target.value); };
+$('#domeC').onclick = () => { $('#dome').value = 0; $('#domev').textContent = 0; send(P.dome(0)); };
+function setLeg(v) { leg = v; document.querySelectorAll('[data-leg]').forEach(b => b.classList.toggle('sel', +b.dataset.leg === v)); $('#btnWaddle').classList.toggle('sel', v === 3); }
+document.querySelectorAll('[data-leg]').forEach(b => b.onclick = () => { drive(0, lastHeading); const v = +b.dataset.leg; send(P.leg(v)); setLeg(v); });
+$('#btnWaddle').onclick = () => { drive(0, lastHeading); const v = leg === 3 ? 0 : 3; send(P.leg(v)); setLeg(v === 0 ? 1 : 3); if (v === 0) send(P.leg(1)); };
+
+// ---------- Licht ----------
+const rgb = h => [1, 3, 5].map(i => parseInt(h.substr(i, 2), 16));
+$('#cFront').oninput = debounce(e => send(P.front(...rgb(e.target.value))), 80);
+$('#cBack').oninput = debounce(e => send(P.back(...rgb(e.target.value))), 80);
+document.querySelectorAll('[data-off]').forEach(b => b.onclick = () => send(b.dataset.off === 'front' ? P.front(0, 0, 0) : P.back(0, 0, 0)));
+$('#holo').oninput = debounce(e => send(P.holo(+e.target.value)), 80);
+$('#logic').oninput = debounce(e => send(P.logic(+e.target.value)), 80);
+
+// ---------- Sounds und Animationen ----------
+function fill(box, list, make) {
+  for (const [label, id] of list) {
+    const b = document.createElement('button'); b.textContent = label;
+    b.onclick = () => send(make(id)); box.appendChild(b);
+  }
+}
+fill($('#sounds'), SOUNDS, id => P.sound(id));
+fill($('#anims'), ANIMS, id => P.animation(id));
+$('#vol').oninput = debounce(e => send(P.volume(+e.target.value)), 120);
+$('#btnMute').onclick = () => send(P.stopAudio());
+
+if (!navigator.bluetooth) msg('Hinweis: Web-Bluetooth fehlt hier. Auf dem iPhone die Seite in Bluefy öffnen.', true);
+}
+</script>
+</body>
+</html>
