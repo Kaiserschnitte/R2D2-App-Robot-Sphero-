@@ -103,6 +103,15 @@ input[type=color] { width:56px; height:44px; border:none; background:none; paddi
 </section>
 
 <section>
+  <h2>Shows (Kopf, Licht und Sound kombiniert)</h2>
+  <div id="shows" class="grid"></div>
+  <div class="row" style="margin-top:8px">
+    <button class="stop" id="btnShowStop" style="flex:1">Show stoppen</button>
+  </div>
+  <p class="hint" id="showInfo">Tippe eine Show an. „Wache halten“ läuft, bis du sie stoppst.</p>
+</section>
+
+<section>
   <h2>Animationen (mit Bewegung und Ton)</h2>
   <div id="anims" class="grid"></div>
 </section>
@@ -328,6 +337,130 @@ fill($('#sounds'), SOUNDS, id => P.sound(id));
 fill($('#anims'), ANIMS, id => P.animation(id));
 $('#vol').oninput = debounce(e => send(P.volume(+e.target.value)), 120);
 $('#btnMute').onclick = () => send(P.stopAudio());
+
+// ---------- Shows ----------
+let showId = 0;
+class Abort extends Error {}
+function makeCtx(id) {
+  const alive = () => { if (id !== showId || !connected) throw new Abort(); };
+  const c = {
+    wait: async ms => { const end = Date.now() + ms; while (Date.now() < end) { alive(); await new Promise(r => setTimeout(r, Math.min(80, end - Date.now()))); } alive(); },
+    tx: async b => { alive(); await send(b); },
+    dome: a => c.tx(P.dome(a)),
+    front: (r, g, b) => c.tx(P.front(r, g, b)),
+    back: (r, g, b) => c.tx(P.back(r, g, b)),
+    both: (r, g, b) => c.tx(P.leds(0x0077, [r, g, b, r, g, b])),
+    holo: v => c.tx(P.holo(v)),
+    logic: v => c.tx(P.logic(v)),
+    sound: id => c.tx(P.sound(id)),
+    rnd: (a, b) => a + Math.floor(Math.random() * (b - a + 1)),
+  };
+  return c;
+}
+async function restore() {
+  await send(P.dome(+$('#dome').value));
+  await send(P.front(...rgb($('#cFront').value)));
+  await send(P.back(...rgb($('#cBack').value)));
+  await send(P.holo(+$('#holo').value));
+  await send(P.logic(+$('#logic').value));
+}
+async function runShow(name, fn) {
+  const id = ++showId;
+  drive(0, lastHeading);
+  $('#showInfo').textContent = 'Läuft: ' + name;
+  try { await fn(makeCtx(id)); }
+  catch (e) { if (!(e instanceof Abort)) msg('Show-Fehler: ' + e.message, true); }
+  if (id === showId) { $('#showInfo').textContent = 'Fertig: ' + name; }
+  if (connected) await restore();
+}
+$('#btnShowStop').onclick = () => { showId++; send(P.stopAudio()); $('#showInfo').textContent = 'Gestoppt.'; };
+
+const SHOWS = [
+  ['Hallo!', async c => {
+    await c.both(0, 80, 255); await c.holo(255);
+    await c.dome(-40); await c.sound(2813); await c.wait(500);
+    await c.dome(40); await c.wait(500); await c.dome(0);
+    for (let i = 0; i < 3; i++) { await c.logic(255); await c.wait(150); await c.logic(0); await c.wait(150); }
+    await c.sound(3302); await c.wait(1200);
+  }],
+  ['Umschauen', async c => {
+    await c.sound(1950);
+    for (const a of [-90, 0, 90, 45, -120, 0]) { await c.dome(a); await c.logic(c.rnd(60, 255)); await c.wait(700); }
+    await c.sound(2841); await c.wait(900);
+  }],
+  ['Alarm!', async c => {
+    await c.sound(1737);
+    for (let i = 0; i < 10; i++) {
+      await c.both(255, 0, 0); await c.holo(255); await c.dome(i % 2 ? 30 : -30); await c.wait(180);
+      await c.both(0, 0, 0); await c.holo(0); await c.wait(180);
+      if (i === 5) await c.sound(1809);
+    }
+  }],
+  ['Disco', async c => {
+    const cols = [[255,0,0],[255,140,0],[255,255,0],[0,255,0],[0,200,255],[0,0,255],[180,0,255],[255,0,150]];
+    await c.sound(2600);
+    for (let i = 0; i < 24; i++) {
+      const [r, g, b] = cols[i % cols.length], [r2, g2, b2] = cols[(i + 4) % cols.length];
+      await c.tx(P.leds(0x0077, [r, g, b, r2, g2, b2]));
+      await c.logic(i % 2 ? 255 : 30); await c.holo(i % 3 ? 0 : 255);
+      if (i % 4 === 0) await c.dome(i % 8 ? 60 : -60);
+      if (i === 12) await c.sound(2708);
+      await c.wait(220);
+    }
+  }],
+  ['Lachen', async c => {
+    await c.sound(2919);
+    for (let i = 0; i < 8; i++) { await c.dome(i % 2 ? 20 : -20); await c.both(255, 220, 0); await c.wait(140); await c.both(255, 80, 0); await c.wait(140); }
+    await c.dome(0); await c.sound(2935); await c.wait(1200);
+  }],
+  ['Traurig', async c => {
+    await c.sound(3484);
+    for (let v = 255; v >= 20; v -= 25) { await c.both(0, 0, v); await c.logic(v); await c.wait(150); }
+    await c.dome(-25); await c.wait(900); await c.dome(-10); await c.wait(600);
+    await c.sound(3608); await c.wait(1800);
+  }],
+  ['Kurzschluss', async c => {
+    await c.sound(3825);
+    for (let i = 0; i < 18; i++) {
+      const on = Math.random() > 0.4;
+      await c.both(on ? 255 : 0, on ? c.rnd(100, 255) : 0, on ? c.rnd(0, 255) : 0);
+      await c.holo(Math.random() > 0.5 ? 255 : 0); await c.logic(c.rnd(0, 255));
+      if (i % 3 === 0) await c.dome(c.rnd(-60, 60));
+      await c.wait(c.rnd(60, 200));
+    }
+    await c.both(0, 0, 0); await c.logic(0); await c.dome(0); await c.wait(800);
+    await c.sound(1915); await c.wait(1500);
+  }],
+  ['Scanner', async c => {
+    await c.both(255, 0, 0); await c.sound(2797);
+    for (let a = -150; a <= 150; a += 30) { await c.dome(a); await c.holo(255); await c.wait(160); await c.holo(40); await c.wait(160); }
+    for (let a = 150; a >= -150; a -= 50) { await c.dome(a); await c.wait(220); }
+    await c.dome(0); await c.both(0, 255, 0); await c.sound(3439); await c.wait(1200);
+  }],
+  ['Holo-Botschaft', async c => {
+    await c.dome(0); await c.both(0, 120, 255); await c.logic(40); await c.sound(1704); await c.wait(800);
+    for (let i = 0; i < 40; i++) { await c.holo(c.rnd(120, 255)); await c.wait(c.rnd(40, 110)); if (i === 15) await c.sound(1950); }
+    await c.holo(0); await c.sound(2061); await c.wait(1200);
+  }],
+  ['Hyperantrieb', async c => {
+    await c.sound(2586);
+    for (let v = 0; v <= 255; v += 32) { await c.both(v, v, 255); await c.holo(v); await c.wait(90); }
+    for (let i = 0; i < 6; i++) { await c.dome(i % 2 ? 180 : -160); await c.wait(350); }
+    await c.dome(0); await c.both(255, 255, 255); await c.wait(400);
+  }],
+  ['Wache halten', async c => {
+    for (;;) {
+      await c.dome(c.rnd(-140, 160)); await c.logic(c.rnd(30, 255));
+      if (Math.random() > 0.6) { await c.holo(255); await c.wait(200); await c.holo(0); }
+      if (Math.random() > 0.7) await c.sound([1950, 2061, 2174, 2813, 3302, 2600][c.rnd(0, 5)]);
+      await c.wait(c.rnd(1500, 4000));
+    }
+  }],
+];
+for (const [name, fn] of SHOWS) {
+  const b = document.createElement('button'); b.textContent = name;
+  b.onclick = () => runShow(name, fn); $('#shows').appendChild(b);
+}
 
 if (!navigator.bluetooth) msg('Hinweis: Web-Bluetooth fehlt hier. Auf dem iPhone die Seite in Bluefy öffnen.', true);
 }
