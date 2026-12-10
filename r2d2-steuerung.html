@@ -87,6 +87,7 @@ input[type=color] { width:56px; height:44px; border:none; background:none; paddi
     <label for="sens">Empfindlichkeit <span id="sensV">7</span></label><input id="sens" type="range" min="1" max="10" value="7">
   </div>
   <div id="live" style="font:13px/1.6 ui-monospace,Menlo,monospace;color:var(--mut);margin-top:10px">Sensoren: –</div>
+  <div class="row" style="margin-top:6px"><button id="btnBase">Ruhelage neu messen</button></div>
   <p id="react" style="font-size:15px;font-weight:600;color:var(--ok);margin:6px 0 0;min-height:1.3em"></p>
   <p class="hint">Reagiert auf Anstupsen, Schütteln, Hochheben/Kippen und Drehen von Hand. „Erkunden“: fährt selbstständig und weicht bei Zusammenstößen aus. Joystick oder STOPP beendet das Erkunden.</p>
 </section>
@@ -395,8 +396,8 @@ const sendDome = debounce(v => { quiet(2000); send(P.dome(v)); }, 120);
 $('#dome').oninput = e => { $('#domev').textContent = e.target.value; sendDome(+e.target.value); };
 $('#domeC').onclick = () => { $('#dome').value = 0; $('#domev').textContent = 0; send(P.dome(0)); };
 function setLeg(v) { leg = v; document.querySelectorAll('[data-leg]').forEach(b => b.classList.toggle('sel', +b.dataset.leg === v)); $('#btnWaddle').classList.toggle('sel', v === 3); }
-document.querySelectorAll('[data-leg]').forEach(b => b.onclick = () => { quiet(4000); drive(0, lastHeading); const v = +b.dataset.leg; send(P.leg(v)); setLeg(v); });
-$('#btnWaddle').onclick = () => { drive(0, lastHeading); const v = leg === 3 ? 0 : 3; quietUntil = Date.now() + (v === 3 ? 3600000 : 3000); send(P.leg(v)); setLeg(v === 0 ? 1 : 3); if (v === 0) send(P.leg(1)); };
+document.querySelectorAll('[data-leg]').forEach(b => b.onclick = () => { quiet(4000); relearnBase(); drive(0, lastHeading); const v = +b.dataset.leg; send(P.leg(v)); setLeg(v); });
+$('#btnWaddle').onclick = () => { relearnBase(); drive(0, lastHeading); const v = leg === 3 ? 0 : 3; quietUntil = Date.now() + (v === 3 ? 3600000 : 3000); send(P.leg(v)); setLeg(v === 0 ? 1 : 3); if (v === 0) send(P.leg(1)); };
 
 // ---------- Licht ----------
 const rgb = h => [1, 3, 5].map(i => parseInt(h.substr(i, 2), 16));
@@ -583,6 +584,9 @@ const EXT_MASK = 0x03800000;    // Gyroskop (x, y, z)
 const opt = { react: true, avoid: true };
 const explore = { on: false, heading: 0, timer: null };
 let quietUntil = 0, lastReact = 0, tilted = false, tiltCount = 0;
+// Ruhelage: R2-D2 steht auf 3 Beinen schräg (ca. 20°). Gekippt wird relativ dazu gemessen.
+let base = null, calm = 0;
+function relearnBase() { base = null; calm = 0; }
 const shakeHits = [];
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const rnd = (a, b) => a + Math.floor(Math.random() * (b - a + 1));
@@ -595,6 +599,7 @@ const parser = new P.Parser(p => {
 });
 
 async function startSensors() {
+  relearnBase();
   await sendCollisionConfig();
   await send(P.collisionNotify(true));
   await send(P.sensorMask(0, SENS_MASK));
@@ -612,17 +617,26 @@ function onSensor(d) {
   const f = i => v.getFloat32(i * 4);
   const pitch = f(0), roll = f(1), yaw = f(2), ax = f(3), ay = f(4), az = f(5), gx = f(6), gy = f(7), gz = f(8);
   const a = Math.hypot(ax, ay, az), gyro = Math.hypot(gx, gy, gz);
-  $('#live').textContent = `Neigung ${pitch.toFixed(0)}° / ${roll.toFixed(0)}° · Richtung ${yaw.toFixed(0)}°\nBeschl. ${a.toFixed(2)} g · Drehung ${gz.toFixed(0)}°/s`;
+  // Ruhelage lernen: nur wenn er still steht und nicht gekippt ist
+  const still = gyro < 8 && Math.abs(a - 1) < 0.04 && Date.now() >= movingUntil && !showActive && !evading && !explore.on && !tilted;
+  if (still) {
+    calm++;
+    if (!base && calm >= 4) base = { p: pitch, r: roll };
+    else if (base && Math.abs(pitch - base.p) < 6 && Math.abs(roll - base.r) < 6) { base.p += (pitch - base.p) * 0.05; base.r += (roll - base.r) * 0.05; }
+  } else calm = 0;
+  const dp = base ? pitch - base.p : 0, dr = base ? roll - base.r : 0;
+  const sg = v => (v >= 0 ? '+' : '−') + Math.abs(v).toFixed(0);
+  $('#live').textContent = `Kippung ${sg(dp)}° / ${sg(dr)}° (Ruhelage ${base ? base.p.toFixed(0) + '° / ' + base.r.toFixed(0) + '°' : 'wird gemessen …'})\nRichtung ${yaw.toFixed(0)}° · Beschl. ${a.toFixed(2)} g · Drehung ${gz.toFixed(0)}°/s`;
   $('#live').style.whiteSpace = 'pre-line';
   if (!opt.react || !connected) return;
 
   // Kippen/Hochheben wird auch nach Aktionen geprüft (nicht während Fahrt)
   const sv = +$('#sens').value, tiltDeg = 35 - sv * 2;
-  const tiltNow = Math.abs(pitch) > tiltDeg || Math.abs(roll) > tiltDeg;
+  const tiltNow = !!base && (Math.abs(dp) > tiltDeg || Math.abs(dr) > tiltDeg);
   if (Date.now() >= movingUntil && Date.now() >= quietUntil && !showActive && !evading && !explore.on) {
     tiltCount = tiltNow ? tiltCount + 1 : 0;
     if (!tilted && tiltCount >= 2) { tilted = true; return reactTilt(); }
-    if (tilted && !tiltNow && Math.abs(pitch) < tiltDeg / 2 && Math.abs(roll) < tiltDeg / 2) { tilted = false; return reactLevel(); }
+    if (tilted && !tiltNow && Math.abs(dp) < tiltDeg / 2 && Math.abs(dr) < tiltDeg / 2) { tilted = false; return reactLevel(); }
   }
   if (busy() || tilted) return;
 
@@ -723,6 +737,7 @@ $('#btnReact').onclick = e => { opt.react = !opt.react; e.currentTarget.classLis
 $('#btnAvoid').onclick = e => { opt.avoid = !opt.avoid; e.currentTarget.classList.toggle('sel', opt.avoid); said(opt.avoid ? 'Ausweichen an' : 'Ausweichen aus'); };
 $('#expSpd').oninput = e => $('#expSpdV').textContent = e.target.value;
 $('#sens').oninput = e => $('#sensV').textContent = e.target.value;
+$('#btnBase').onclick = () => { relearnBase(); tilted = false; said('Ruhelage wird neu gemessen – bitte kurz still stehen lassen.'); };
 $('#sens').onchange = () => { if (connected) sendCollisionConfig(); };
 function sendCollisionConfig() {
   const thr = Math.max(20, 110 - +$('#sens').value * 8);  // kleiner = empfindlicher
