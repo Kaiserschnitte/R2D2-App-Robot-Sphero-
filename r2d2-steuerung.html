@@ -227,7 +227,7 @@ input[type=color]::-webkit-color-swatch { border:none; border-radius:50%; box-sh
     </div>
   </div>
   <div id="live" class="screen" style="margin-top:12px;white-space:pre-line">Sensoren: –</div>
-  <div class="row" style="margin-top:10px"><button id="btnBase">Ruhelage neu messen</button></div>
+  <div class="row" style="margin-top:10px"><button id="btnBase">Ruhelage neu messen</button><button id="btnCal">Stoß-Richtung kalibrieren</button><button id="btnMirror">Kopf spiegeln</button></div>
   <p id="react"></p>
   <p class="hint">Reagiert auf Anstupsen, Schütteln, Hochheben/Kippen und Drehen von Hand. „Erkunden“: fährt selbstständig und weicht bei Zusammenstößen aus. Joystick oder STOPP beendet das Erkunden.</p>
 </section>
@@ -760,8 +760,17 @@ const opt = { react: true, avoid: true };
 const explore = { on: false, heading: 0, timer: null };
 let quietUntil = 0, lastReact = 0, tilted = false, tiltCount = 0;
 // Ruhelage: R2-D2 steht auf 3 Beinen schräg (ca. 20°). Gekippt wird relativ dazu gemessen.
-let base = null, calm = 0;
-function relearnBase() { base = null; calm = 0; }
+let base = null, calm = 0, bA = null;
+function relearnBase() { base = null; bA = null; calm = 0; }
+// Stoß-Richtung: Kalibrierung (gespeichert im Browser)
+let cal = { off: 0, sign: 1, mirror: 1 }, calib = null, pendingNudge = null, lastPush = '';
+try { Object.assign(cal, JSON.parse(localStorage.getItem('r2cal') || '{}')); } catch (e) {}
+const saveCal = () => { try { localStorage.setItem('r2cal', JSON.stringify(cal)); } catch (e) {} };
+const norm180 = x => ((x % 360) + 540) % 360 - 180;
+const rawDir = (dx, dy) => Math.atan2(-dx, -dy) * 180 / Math.PI;   // Stoß kommt von der Gegenseite der Beschleunigung
+const bodyDir = raw => norm180(cal.sign * (raw - cal.off));        // 0 = vorne, +90 = rechts
+const dirText = b => Math.abs(b) <= 45 ? 'vorne' : Math.abs(b) >= 135 ? 'hinten' : b > 0 ? 'rechts' : 'links';
+const domeFor = b => { let d = b * cal.mirror; if (d < -160) d = 180; return Math.max(-160, Math.min(180, Math.round(d))); };
 const shakeHits = [];
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const rnd = (a, b) => a + Math.floor(Math.random() * (b - a + 1));
@@ -779,7 +788,7 @@ async function startSensors() {
   await send(P.collisionNotify(true));
   await send(P.sensorMask(0, SENS_MASK));
   await send(P.extSensorMask(EXT_MASK));
-  await send(P.sensorMask(150, SENS_MASK));
+  await send(P.sensorMask(80, SENS_MASK));
 }
 
 function quiet(ms) { quietUntil = Math.max(quietUntil, Date.now() + ms); }
@@ -796,6 +805,8 @@ function onSensor(d) {
   const still = gyro < 8 && Math.abs(a - 1) < 0.04 && Date.now() >= movingUntil && !showActive && !evading && !explore.on && !tilted;
   if (still) {
     calm++;
+    if (!bA && calm >= 4) bA = { x: ax, y: ay, z: az };
+    else if (bA) { bA.x += (ax - bA.x) * 0.05; bA.y += (ay - bA.y) * 0.05; bA.z += (az - bA.z) * 0.05; }
     if (!base && calm >= 4) base = { p: pitch, r: roll };
     else if (base && Math.abs(pitch - base.p) < 6 && Math.abs(roll - base.r) < 6) { base.p += (pitch - base.p) * 0.05; base.r += (roll - base.r) * 0.05; }
   } else calm = 0;
@@ -803,6 +814,7 @@ function onSensor(d) {
   const sg = v => (v >= 0 ? '+' : '−') + Math.abs(v).toFixed(0);
   $('#live').textContent = `Kippung ${sg(dp)}° / ${sg(dr)}° (Ruhelage ${base ? base.p.toFixed(0) + '° / ' + base.r.toFixed(0) + '°' : 'wird gemessen …'})\nRichtung ${yaw.toFixed(0)}° · Beschl. ${a.toFixed(2)} g · Drehung ${gz.toFixed(0)}°/s`;
   hud(dp, dr, a, gyro);
+  if (lastPush) $('#live').textContent += `\nLetzter Stoß: ${lastPush}`;
   if (!opt.react || !connected) return;
 
   // Kippen/Hochheben wird auch nach Aktionen geprüft (nicht während Fahrt)
@@ -817,13 +829,21 @@ function onSensor(d) {
 
   const s = +$('#sens').value;
   const nudgeThr = 0.30 - s * 0.025, shakeThr = 1.0 - s * 0.07, spinThr = 200 - s * 15;
-  const now = Date.now(), dev = Math.abs(a - 1);
+  const now = Date.now();
+  const dx = bA ? ax - bA.x : 0, dy = bA ? ay - bA.y : 0, dz = bA ? az - bA.z : 0;
+  const dev = bA ? Math.hypot(dx, dy, dz) : Math.abs(a - 1), hz = Math.hypot(dx, dy);
+  // Stoß-Spitze über ca. 150 ms sammeln, dann Richtung bestimmen
+  if (pendingNudge) {
+    if (hz > pendingNudge.h) Object.assign(pendingNudge, { h: hz, dx, dy });
+    if (now - pendingNudge.t >= 150) { const p = pendingNudge; pendingNudge = null; return onPush(rawDir(p.dx, p.dy)); }
+    return;
+  }
   if (dev > shakeThr) shakeHits.push(now);
   while (shakeHits.length && now - shakeHits[0] > 1200) shakeHits.shift();
   if (now - lastReact < 1800) return;
   if (shakeHits.length >= 2) { shakeHits.length = 0; return reactShake(); }
   if (Math.abs(gz) > spinThr) return reactSpin(gz);
-  if (dev > nudgeThr) return reactNudge(ay);
+  if (dev > nudgeThr && bA) { pendingNudge = { t: now, h: hz, dx, dy }; return; }
 }
 
 async function reaction(name, fn) {
@@ -831,12 +851,33 @@ async function reaction(name, fn) {
   try { await fn(); } catch (e) { /* ignorieren */ }
   quiet(2500);
 }
-const reactNudge = side => reaction('Angestupst! 👋', async () => {
-  const a = side >= 0 ? 70 : -70;
+function onPush(raw) {
+  if (calib) return calibStep(raw);
+  const b = bodyDir(raw);
+  lastPush = `von ${dirText(b)} (${b > 0 ? '+' : ''}${b.toFixed(0)}°)`;
+  reactNudge(b);
+}
+const reactNudge = b => reaction(`Angestupst von ${dirText(b)}! 👀`, async () => {
+  const look = domeFor(b);
+  await send(P.dome(look));
   await send(P.sound(pick([2813, 2841, 2856, 3302])));
-  await send(P.dome(a)); await send(P.logic(255)); await sleep(1300);
-  await send(P.dome(+$('#dome').value)); await send(P.logic(+$('#logic').value));
+  for (let i = 0; i < 2; i++) { await send(P.logic(255)); await sleep(150); await send(P.logic(40)); await sleep(150); }
+  await send(P.logic(255)); await send(P.holo(255)); await sleep(1400);
+  await send(P.holo(+$('#holo').value)); await send(P.logic(+$('#logic').value));
+  await send(P.dome(+$('#dome').value));
 });
+// Kalibrierung: 1× von vorne, 1× von rechts anstupsen
+function calibStep(raw) {
+  lastReact = Date.now(); quiet(1500);
+  if (calib.step === 1) {
+    calib = { step: 2, f: raw }; send(P.sound(3439));
+    said('✓ Vorne gemerkt. Jetzt von RECHTS anstupsen (aus seiner Sicht).');
+  } else {
+    cal.off = calib.f; cal.sign = norm180(raw - calib.f) >= 0 ? 1 : -1; saveCal(); calib = null;
+    said('✓ Kalibriert! Er schaut jetzt zur Probe nach rechts.');
+    (async () => { await send(P.sound(3302)); await send(P.dome(domeFor(90))); await sleep(1500); await send(P.dome(+$('#dome').value)); })();
+  }
+}
 const reactShake = () => reaction('Geschüttelt! 😵', async () => {
   auraPauseUntil = Date.now() + 5000;
   await send(P.sound(pick([3797, 3810, 1910])));
@@ -866,13 +907,21 @@ async function onCollision(d) {
   if (!connected || evading) return;
   if (Date.now() - startedAt < 500) return; // Anfahr-Ruck ignorieren
   const driving = lastSpeed !== 0 || explore.on;
-  if (!driving) { if (opt.react && !busy()) reactNudge(1); return; }
+  const v = new DataView(d.buffer, d.byteOffset, d.byteLength);
+  const cx = d.length >= 4 ? v.getInt16(0) / 4096 - (bA ? bA.x : 0) : 0, cy = d.length >= 4 ? v.getInt16(2) / 4096 - (bA ? bA.y : 0) : 0;
+  const hasDir = Math.hypot(cx, cy) > 0.05;
+  if (!driving) {
+    if (opt.react && (calib || !busy()) && hasDir && !pendingNudge && Date.now() - lastReact > 1800) onPush(rawDir(cx, cy));
+    return;
+  }
+  const hitDome = hasDir ? domeFor(bodyDir(rawDir(cx, cy))) : 0;
   if (!opt.avoid && !explore.on) { said('Bumm! 💥'); send(P.sound(pick(HIT))); return; }
   evading = true; if (dragging) joyBlocked = true; said('Hindernis! Ich weiche aus. 💥' + (dragging ? ' Joystick kurz loslassen.' : ''));
   const h0 = explore.on ? explore.heading : lastHeading;
   try {
     drive(0, h0, true);
     auraPauseUntil = Date.now() + 3000;
+    send(P.dome(hitDome));
     send(P.sound(pick(HIT)));
     await send(P.leds(0x0077, [255, 0, 0, 255, 0, 0]));
     await sleep(300);
@@ -881,6 +930,7 @@ async function onCollision(d) {
     const nh = (h0 + rnd(110, 250)) % 360;
     drive(0, nh, true); await sleep(700);           // auf der Stelle drehen
     if (explore.on) explore.heading = nh; else lastHeading = nh;
+    await send(P.dome(+$('#dome').value));
     await restoreLeds();
   } finally { evading = false; if (explore.on) drive(+$('#expSpd').value, explore.heading); }
 }
@@ -912,6 +962,14 @@ $('#btnReact').onclick = e => { opt.react = !opt.react; e.currentTarget.classLis
 $('#btnAvoid').onclick = e => { opt.avoid = !opt.avoid; e.currentTarget.classList.toggle('sel', opt.avoid); said(opt.avoid ? 'Ausweichen an' : 'Ausweichen aus'); };
 $('#expSpd').oninput = e => $('#expSpdV').textContent = e.target.value;
 $('#sens').oninput = e => $('#sensV').textContent = e.target.value;
+$('#btnCal').onclick = e => {
+  if (calib) { calib = null; e.currentTarget.classList.remove('sel'); said('Kalibrierung abgebrochen.'); return; }
+  calib = { step: 1 }; pendingNudge = null; quietUntil = 0; lastReact = 0;
+  said('Kalibrieren: R2-D2 jetzt einmal kurz von VORNE anstupsen.');
+};
+setInterval(() => $('#btnCal').classList.toggle('sel', !!calib), 300);
+$('#btnMirror').classList.toggle('sel', cal.mirror < 0);
+$('#btnMirror').onclick = e => { cal.mirror = -cal.mirror; saveCal(); e.currentTarget.classList.toggle('sel', cal.mirror < 0); said(cal.mirror < 0 ? 'Kopf gespiegelt' : 'Kopf normal'); };
 $('#btnBase').onclick = () => { relearnBase(); tilted = false; said('Ruhelage wird neu gemessen – bitte kurz still stehen lassen.'); };
 $('#sens').onchange = () => { if (connected) sendCollisionConfig(); };
 function sendCollisionConfig() {
