@@ -2,102 +2,255 @@
 <html lang="de">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <title>R2-D2 Steuerung</title>
-<meta name="claude:search" content="Fernsteuerung für einen Sphero R2-D2 Roboter direkt über Web-Bluetooth im Browser. Mit Touch-Joystick, Kuppeldrehung, Beinmodus, LED-Farben und Sound- und Animationsknöpfen. Dunkle, mobile Oberfläche im Stil eines Droiden-Bedienpults.">
+<meta name="claude:search" content="Fernsteuerung für einen Sphero R2-D2 Roboter über Web-Bluetooth, gestaltet als futuristisches Raumschiff-Schaltpult. Radar-Joystick, Lageanzeige, Kuppel-Kompass, beleuchtete Konsolentasten, Sounds, Shows und Animationen.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;700;900&family=Share+Tech+Mono&display=swap" rel="stylesheet">
 <style>
-/* VOICE: Bedienpult, sachlich. IDEA: Droiden-Fernsteuerung. PICTURE: großer Joystick.
-   COLOUR: tiefes Nachtblau, R2-Blau als Akzent, Rot für Stopp. TYPE: System-UI. LAYOUT: eine Spalte, Karten. */
-:root { --bg:#0a0f1a; --card:#121a2a; --line:#22304a; --txt:#e8eef7; --mut:#8a9ab3; --acc:#2f6fdb; --ok:#2ea043; --err:#e5534b; --warn:#d29922; }
+/* VOICE: Raumschiff-Schaltpult, ernst und technisch. IDEA: Bedienkonsole eines Sternenkreuzers.
+   PICTURE: Radar-Scope als Joystick, künstlicher Horizont, Kuppel-Kompass.
+   COLOUR: Gunmetal-Paneele, Bernstein-Anzeigen, Cyan-Displays, Signalrot. TYPE: Orbitron + Share Tech Mono.
+   LAYOUT: eine Spalte aus verschraubten Konsolen-Modulen. */
+:root {
+  --space:#05070b; --panel:#1a1e25; --panel2:#252a33; --edge:#3a404b; --rim:#0b0d11;
+  --txt:#d9e1ea; --mut:#7f8a99; --amber:#ffb020; --amberD:#7a5310; --cyan:#3cd0ff; --cyanD:#0e3a4a;
+  --red:#e2362c; --green:#3ee08a; --acc:#3cd0ff; --ok:#3ee08a; --err:#ff4a3d; --warn:#ffb020;
+  --hd:'Orbitron',system-ui,sans-serif; --mono:'Share Tech Mono',ui-monospace,Menlo,monospace;
+}
 * { box-sizing:border-box; min-width:0; -webkit-tap-highlight-color:transparent; }
-body { margin:0; background:var(--bg); color:var(--txt); font:16px/1.4 system-ui,-apple-system,sans-serif; overflow-x:clip; }
-header { position:sticky; top:0; z-index:5; background:var(--bg); padding:12px 14px; padding-top:max(12px, env(safe-area-inset-top)); border-bottom:1px solid var(--line); display:flex; gap:10px; align-items:center; }
-header h1 { font-size:18px; margin:0; flex:1; }
-.dot { width:10px; height:10px; border-radius:50%; background:var(--mut); }
-.dot.on { background:var(--ok); } .dot.busy { background:var(--warn); } .dot.err { background:var(--err); }
-main { padding:12px; display:grid; gap:12px; max-width:560px; margin:auto; padding-bottom:40px; }
-section { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:14px; }
-h2 { font-size:14px; color:var(--mut); margin:0 0 10px; font-weight:600; }
-.row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
-button { min-height:44px; background:#1b2539; color:var(--txt); border:1px solid var(--line); border-radius:12px; padding:10px 12px; font-size:15px; }
-button:active { transform:scale(.97); }
-button:focus-visible, input:focus-visible { outline:2px solid var(--acc); outline-offset:2px; }
-button.pri { background:var(--acc); border-color:var(--acc); font-weight:600; }
-button.stop { background:var(--err); border-color:var(--err); font-weight:700; }
-button.sel { border-color:var(--acc); box-shadow:inset 0 0 0 1px var(--acc); }
-button.flash { background:var(--ok)!important; border-color:var(--ok)!important; color:#fff; }
-#moveInfo { font-size:14px; margin:8px 0 0; min-height:1.3em; color:var(--ok); font-weight:600; }
-label { color:var(--mut); font-size:14px; }
-input[type=range] { width:100%; accent-color:var(--acc); height:32px; }
-input[type=color] { width:56px; height:44px; border:none; background:none; padding:0; }
-.kv { display:grid; grid-template-columns:120px minmax(0,1fr); gap:10px; align-items:center; }
-#msg { font-size:14px; margin-top:8px; color:var(--mut); min-height:1.2em; }
-#msg.err { color:var(--err); }
-#joy { position:relative; width:min(260px,72vw); aspect-ratio:1; margin:4px auto 14px; border-radius:50%; background:radial-gradient(circle,#1a2640 0%,#0e1524 70%); border:1px solid var(--line); touch-action:none; }
-#joy::before { content:""; position:absolute; inset:50% 0 auto; border-top:1px dashed #2a3a58; }
-#joy::after { content:"vorne"; position:absolute; top:8px; width:100%; text-align:center; font-size:12px; color:var(--mut); }
-#knob { position:absolute; width:30%; aspect-ratio:1; left:35%; top:35%; border-radius:50%; background:radial-gradient(circle at 35% 30%,#6c9bf0,var(--acc) 60%,#1d4ea3); box-shadow:0 6px 16px #0009; pointer-events:none; }
-.grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(104px,1fr)); gap:6px; }
-.grid button { font-size:13px; padding:8px 6px; }
-.locked section:not(#conn) { opacity:.4; pointer-events:none; }
-.hint { font-size:13px; color:var(--mut); margin:8px 0 0; }
+html { background:var(--space); }
+body { margin:0; color:var(--txt); font:16px/1.45 system-ui,-apple-system,sans-serif; overflow-x:clip; min-height:100vh;
+  background:
+    radial-gradient(1px 1px at 12% 18%, #fff8 50%, transparent 51%), radial-gradient(1px 1px at 78% 9%, #fff6 50%, transparent 51%),
+    radial-gradient(1.5px 1.5px at 44% 62%, #fff5 50%, transparent 51%), radial-gradient(1px 1px at 88% 71%, #fff7 50%, transparent 51%),
+    radial-gradient(1px 1px at 23% 88%, #fff5 50%, transparent 51%), radial-gradient(1px 1px at 64% 33%, #fff4 50%, transparent 51%),
+    radial-gradient(ellipse at 50% -20%, #12263a 0%, transparent 60%), var(--space);
+  background-attachment:fixed; }
+body::after { content:""; position:fixed; inset:0; pointer-events:none; z-index:50;
+  background:repeating-linear-gradient(0deg, #ffffff06 0 1px, transparent 1px 3px); }
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
 </head>
 <body class="locked">
-<header><span id="dot" class="dot"></span><h1>R2-D2</h1><span id="state" style="color:var(--mut);font-size:14px">getrennt</span></header>
+
+<style>
+header { position:sticky; top:0; z-index:20; padding:10px 14px; padding-top:max(10px, env(safe-area-inset-top));
+  background:linear-gradient(#2a2f38,#181b21); border-bottom:2px solid var(--rim); box-shadow:0 2px 0 #3a404b, 0 8px 20px #000a;
+  display:flex; gap:12px; align-items:center; }
+.lamps { display:grid; grid-template-columns:repeat(3,9px); gap:5px; }
+.lamps i { width:9px; height:9px; border-radius:2px; background:#331; box-shadow:inset 0 0 2px #000; }
+.lamps i:nth-child(1) { background:var(--amber); box-shadow:0 0 6px var(--amber); animation:blink 1.6s steps(2) infinite; }
+.lamps i:nth-child(5) { background:var(--cyan); box-shadow:0 0 6px var(--cyan); animation:blink 2.3s steps(2) infinite .4s; }
+.lamps i:nth-child(3), .lamps i:nth-child(6) { background:var(--red); box-shadow:0 0 6px var(--red); animation:blink 3.1s steps(2) infinite 1s; }
+@keyframes blink { 50% { opacity:.15; } }
+.ttl { flex:1; line-height:1.05; }
+header h1 { font:900 20px/1 var(--hd); letter-spacing:.12em; margin:0; color:#eef3f8; text-shadow:0 0 10px #3cd0ff55; }
+.ttl small { font:12px var(--mono); color:var(--amber); letter-spacing:.08em; }
+.statbox { display:flex; align-items:center; gap:8px; padding:6px 10px; border-radius:4px; background:#050a0d;
+  border:1px solid #000; box-shadow:inset 0 0 8px #3cd0ff33, 0 1px 0 #3a404b; font:13px var(--mono); color:var(--cyan); text-transform:uppercase; }
+.dot { width:10px; height:10px; border-radius:50%; background:#444; box-shadow:inset 0 0 2px #000; }
+.dot.on { background:var(--green); box-shadow:0 0 8px var(--green); }
+.dot.busy { background:var(--amber); box-shadow:0 0 8px var(--amber); animation:blink .6s steps(2) infinite; }
+.dot.err { background:var(--err); box-shadow:0 0 8px var(--err); }
+</style>
+<header>
+  <div class="lamps" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+  <div class="ttl"><h1>R2-D2</h1><small>DROIDEN-KONTROLLEINHEIT · D2-5BDC</small></div>
+  <div class="statbox"><span id="dot" class="dot"></span><span id="state">getrennt</span></div>
+</header>
+
+<style>
+main { padding:14px 12px 48px; display:grid; gap:16px; max-width:580px; margin:auto; }
+section { position:relative; padding:34px 16px 16px; border-radius:6px;
+  background:linear-gradient(160deg,var(--panel2),var(--panel) 45%,#15181e);
+  border:1px solid #000; box-shadow:inset 0 1px 0 #ffffff14, inset 0 0 0 1px #2e333c, 0 6px 18px #000c;
+  clip-path:polygon(14px 0,calc(100% - 14px) 0,100% 14px,100% calc(100% - 14px),calc(100% - 14px) 100%,14px 100%,0 calc(100% - 14px),0 14px); }
+section::before, section::after { content:""; position:absolute; width:7px; height:7px; border-radius:50%; bottom:8px;
+  background:radial-gradient(circle at 35% 35%,#8a919c,#2b2f36 70%); box-shadow:0 0 0 1px #000; }
+section::before { left:8px; } section::after { right:8px; }
+h2 { position:absolute; top:0; left:16px; right:16px; margin:0; height:24px; display:flex; align-items:center; gap:10px;
+  font:700 12px var(--hd); letter-spacing:.14em; text-transform:uppercase; color:var(--amber); }
+h2::before { content:attr(data-code); font:12px var(--mono); color:#000; background:var(--amber); padding:1px 6px; border-radius:2px; letter-spacing:.05em; }
+h2::after { content:""; flex:1; height:8px; margin-left:4px; opacity:.55;
+  background:repeating-linear-gradient(-45deg,var(--amber) 0 6px,transparent 6px 12px); }
+.row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+.kv { display:grid; grid-template-columns:128px minmax(0,1fr); gap:10px 12px; align-items:center; }
+label { font:11px var(--hd); letter-spacing:.08em; text-transform:uppercase; color:var(--mut); }
+label span { color:var(--cyan); font-family:var(--mono); font-size:14px; letter-spacing:0; }
+.hint { font-size:13px; color:var(--mut); margin:10px 0 0; }
+@media (max-width:520px) { .kv-led { grid-template-columns:1fr; gap:4px; } .kv-led label { margin-top:8px; } }
+.locked section:not(#conn) { opacity:.38; pointer-events:none; filter:grayscale(.6); }
+
+/* Konsolentasten */
+button { position:relative; min-height:46px; padding:10px 14px 10px 28px; border-radius:4px; cursor:pointer;
+  font:700 12px var(--hd); letter-spacing:.08em; text-transform:uppercase; color:#e6ecf2;
+  background:linear-gradient(#3a404a,#23272e 55%,#1b1e24); border:1px solid #000;
+  box-shadow:inset 0 1px 0 #ffffff2a, inset 0 -2px 0 #0008, 0 3px 0 #0b0d10, 0 4px 6px #0008;
+  -webkit-user-select:none; user-select:none; touch-action:manipulation; }
+button::before { content:""; position:absolute; left:11px; top:50%; width:8px; height:8px; margin-top:-4px; border-radius:50%;
+  background:#3a2a10; box-shadow:inset 0 0 2px #000; }
+button:active { transform:translateY(2px); box-shadow:inset 0 1px 0 #ffffff1a, 0 1px 0 #0b0d10; }
+button:focus-visible, input:focus-visible { outline:2px solid var(--cyan); outline-offset:2px; }
+button.sel { color:#fff; box-shadow:inset 0 1px 0 #ffffff2a, inset 0 0 12px #ffb02033, 0 3px 0 #0b0d10, 0 0 0 1px var(--amberD); }
+button.sel::before { background:var(--amber); box-shadow:0 0 8px var(--amber); }
+button.pri { color:#021018; background:linear-gradient(#7fe3ff,#2fb6e6 55%,#1d8fb8); text-shadow:0 1px 0 #ffffff55; }
+button.pri::before { background:#fff; box-shadow:0 0 8px #fff; }
+button.stop { color:#fff; letter-spacing:.2em; background:linear-gradient(#f0554a,#c42a20 60%,#9c1f17);
+  border:2px solid #000; outline:3px solid transparent;
+  box-shadow:0 0 0 4px #111, 0 0 0 7px #e2a400, inset 0 1px 0 #ffffff40, 0 3px 0 #000; }
+.stopwrap { padding:7px; border-radius:6px; background:repeating-linear-gradient(-45deg,#e2a400 0 10px,#111 10px 20px); }
+.stopwrap button.stop { width:100%; box-shadow:inset 0 1px 0 #ffffff40, 0 3px 0 #000; }
+button.stop::before { background:#fff; box-shadow:0 0 8px #fff; animation:blink 1.2s steps(2) infinite; }
+button.flash { background:linear-gradient(#7dffb6,#2fc46f)!important; color:#03140a!important; }
+button.flash::before { background:#fff; box-shadow:0 0 10px #fff; }
+.grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(112px,1fr)); gap:8px; }
+.grid button { font-size:11px; padding:8px 8px 8px 24px; min-height:44px; text-align:left; }
+.grid button::before { left:9px; width:6px; height:6px; margin-top:-3px; }
+.grid button:active::before { background:var(--cyan); box-shadow:0 0 8px var(--cyan); }
+
+/* Schieberegler wie Fader */
+input[type=range] { -webkit-appearance:none; appearance:none; width:100%; height:34px; background:transparent; }
+input[type=range]::-webkit-slider-runnable-track { height:8px; border-radius:2px; background:#07090c;
+  box-shadow:inset 0 1px 3px #000, 0 1px 0 #ffffff14;
+  background-image:repeating-linear-gradient(90deg,#3a404b 0 1px,transparent 1px 10%); }
+input[type=range]::-webkit-slider-thumb { -webkit-appearance:none; width:22px; height:30px; margin-top:-11px; border-radius:3px;
+  background:linear-gradient(90deg,#9aa3ae,#e8edf2 45%,#7d8590); border:1px solid #000;
+  box-shadow:0 3px 4px #000a, inset 0 -6px 0 -3px var(--amber), inset 0 6px 0 -3px var(--amber); }
+input[type=range]::-moz-range-track { height:8px; background:#07090c; }
+input[type=range]::-moz-range-thumb { width:20px; height:28px; border-radius:3px; background:#cfd6dd; border:1px solid #000; }
+input[type=color] { -webkit-appearance:none; width:46px; height:46px; padding:4px; border-radius:50%; border:1px solid #000;
+  background:radial-gradient(circle,#2a2f38,#111); box-shadow:inset 0 0 0 2px #444a55, 0 2px 4px #000a; }
+input[type=color]::-webkit-color-swatch-wrapper { padding:0; }
+input[type=color]::-webkit-color-swatch { border:none; border-radius:50%; box-shadow:0 0 12px currentColor, inset 0 0 6px #0008; }
+
+/* Displays */
+.screen { font:13px/1.55 var(--mono); color:var(--cyan); background:#03090c; border:1px solid #000; border-radius:4px;
+  padding:10px 12px; box-shadow:inset 0 0 18px #3cd0ff22, 0 1px 0 #ffffff12; text-shadow:0 0 6px #3cd0ff88; }
+#msg { font:13px var(--mono); margin-top:10px; color:var(--cyan); min-height:1.2em; }
+#msg.err { color:var(--err); text-shadow:0 0 6px #ff4a3d88; }
+#log { font:12px/1.5 var(--mono); color:#57b98a; margin:8px 0 0; padding:0; list-style:none; max-height:150px; overflow:auto; }
+#log:empty { display:none; }
+#moveInfo, #react { font:14px var(--mono); margin:10px 0 0; min-height:1.3em; color:var(--green); text-shadow:0 0 6px #3ee08a88; }
+</style>
 <main>
 
 <section id="conn">
-  <h2>Verbindung</h2>
+  <h2 data-code="K-01">Verbindung</h2>
   <div class="row">
     <button id="btnConn" class="pri" style="flex:1">Mit R2-D2 verbinden</button>
     <button id="btnDisc">Trennen</button>
   </div>
   <div id="msg"></div>
-  <ol id="log" style="font:12px/1.5 ui-monospace,Menlo,monospace;color:var(--mut);margin:8px 0 0;padding-left:0;list-style:none"></ol>
+  <ol id="log" class="screen"></ol>
   <p class="hint">Vorher die Sphero-App schließen und R2-D2 kurz schütteln, damit er wach ist. Im Auswahlfenster „D2-5BDC“ antippen.</p>
 </section>
 
+<style>
+#joy { position:relative; width:min(280px,76vw); aspect-ratio:1; margin:2px auto 16px; border-radius:50%; touch-action:none;
+  background:radial-gradient(circle,#06212b 0%,#03141b 60%,#020a0e 100%);
+  box-shadow:0 0 0 6px #14171c, 0 0 0 7px #000, 0 0 0 11px #2c313a, 0 0 0 12px #000, inset 0 0 30px #3cd0ff33; overflow:hidden; }
+#joy svg { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
+.sweep { transform-origin:50% 50%; animation:spin 4s linear infinite; }
+@keyframes spin { to { transform:rotate(360deg); } }
+#joy::after { content:"BUG · VORNE"; position:absolute; top:9px; width:100%; text-align:center; font:11px var(--mono); color:var(--amber); letter-spacing:.1em; }
+#knob { position:absolute; width:28%; aspect-ratio:1; left:36%; top:36%; border-radius:50%; pointer-events:none;
+  background:radial-gradient(circle at 38% 32%,#5a626e,#23272e 60%,#111); border:2px solid #000;
+  box-shadow:0 0 0 3px #3cd0ff, 0 0 18px #3cd0ffaa, 0 6px 12px #000c; }
+#knob::after { content:""; position:absolute; inset:34%; border-radius:50%; background:var(--red); box-shadow:0 0 10px var(--red); }
+</style>
 <section>
-  <h2>Bewegung</h2>
-  <div id="joy"><div id="knob"></div></div>
+  <h2 data-code="A-02">Antrieb</h2>
+  <div id="joy">
+    <svg viewBox="0 0 200 200" aria-hidden="true">
+      <defs><linearGradient id="sw" x1="0" x2="1"><stop offset="0" stop-color="#3cd0ff" stop-opacity="0"/><stop offset="1" stop-color="#3cd0ff" stop-opacity=".45"/></linearGradient></defs>
+      <g fill="none" stroke="#3cd0ff" stroke-opacity=".35">
+        <circle cx="100" cy="100" r="30"/><circle cx="100" cy="100" r="60"/><circle cx="100" cy="100" r="90"/>
+        <path d="M100 4V196M4 100H196" stroke-dasharray="2 4"/>
+      </g>
+      <g stroke="#3cd0ff" stroke-opacity=".6" id="ticks"></g>
+      <path class="sweep" d="M100 100 L100 10 A90 90 0 0 1 163.6 36.4 Z" fill="url(#sw)"/>
+      <circle cx="146" cy="62" r="2.5" fill="#ffb020"><animate attributeName="opacity" values="1;0;1" dur="2s" repeatCount="indefinite"/></circle>
+      <circle cx="58" cy="142" r="2" fill="#3ee08a"><animate attributeName="opacity" values="0;1;0" dur="3s" repeatCount="indefinite"/></circle>
+    </svg>
+    <div id="knob"></div>
+  </div>
   <div class="kv">
     <label for="spd">Max. Tempo <span id="spdv">120</span></label><input id="spd" type="range" min="30" max="255" value="120">
   </div>
-  <div class="row" style="margin-top:10px">
-    <button class="stop" id="btnStop" style="flex:1">STOPP</button>
+  <div class="row" style="margin-top:14px;align-items:stretch">
+    <div class="stopwrap" style="flex:1"><button class="stop" id="btnStop">STOPP</button></div>
     <button id="btnAim">Vorne = jetzt</button>
   </div>
   <p id="moveInfo" aria-live="polite"></p>
   <p class="hint">„Vorne = jetzt“: R2-D2 so hinstellen, dass er von dir wegschaut, dann tippen.</p>
 </section>
 
+<style>
+.hud { display:grid; grid-template-columns:120px minmax(0,1fr); gap:12px; align-items:center; margin-top:14px; }
+#horizon { width:120px; height:120px; border-radius:50%; border:2px solid #000; box-shadow:0 0 0 4px #2c313a, 0 0 0 5px #000, inset 0 0 12px #000; overflow:hidden; background:#03090c; }
+.meters { display:grid; gap:8px; }
+.meter { font:11px var(--mono); color:var(--mut); }
+.meter b { display:block; height:10px; margin-top:3px; background:#03090c; border:1px solid #000; border-radius:2px; overflow:hidden;
+  background-image:repeating-linear-gradient(90deg,transparent 0 9%,#ffffff10 9% 10%); }
+.meter b i { display:block; height:100%; width:0; background:linear-gradient(90deg,var(--green),var(--amber) 70%,var(--red)); transition:width .15s; }
+@media (max-width:380px) { .hud { grid-template-columns:1fr; justify-items:center; } .meters { width:100%; } }
+</style>
 <section id="interSec">
-  <h2>Interaktiv (Sensoren)</h2>
+  <h2 data-code="S-03">Sensoren · Interaktiv</h2>
   <div class="row">
     <button id="btnReact" class="sel">Auf Bewegung reagieren</button>
     <button id="btnAvoid" class="sel">Bei Anstoßen ausweichen</button>
   </div>
-  <div class="row" style="margin-top:8px">
+  <div class="row" style="margin-top:10px">
     <button id="btnExplore" class="pri" style="flex:1">Erkunden starten</button>
   </div>
-  <div class="kv" style="margin-top:10px">
+  <div class="kv" style="margin-top:12px">
     <label for="expSpd">Erkunden-Tempo <span id="expSpdV">70</span></label><input id="expSpd" type="range" min="40" max="160" value="70">
     <label for="sens">Empfindlichkeit <span id="sensV">7</span></label><input id="sens" type="range" min="1" max="10" value="7">
   </div>
-  <div id="live" style="font:13px/1.6 ui-monospace,Menlo,monospace;color:var(--mut);margin-top:10px">Sensoren: –</div>
-  <div class="row" style="margin-top:6px"><button id="btnBase">Ruhelage neu messen</button></div>
-  <p id="react" style="font-size:15px;font-weight:600;color:var(--ok);margin:6px 0 0;min-height:1.3em"></p>
+  <div class="hud">
+    <svg id="horizon" viewBox="-60 -60 120 120" aria-label="Lageanzeige">
+      <g id="hzRot"><g id="hzPitch">
+        <rect x="-150" y="-150" width="300" height="150" fill="#0b4a66"/>
+        <rect x="-150" y="0" width="300" height="150" fill="#5a3a12"/>
+        <line x1="-150" x2="150" y1="0" y2="0" stroke="#fff" stroke-width="1.2"/>
+        <g stroke="#ffffffaa" stroke-width=".8"><line x1="-12" x2="12" y1="-20" y2="-20"/><line x1="-12" x2="12" y1="20" y2="20"/><line x1="-6" x2="6" y1="-10" y2="-10"/><line x1="-6" x2="6" y1="10" y2="10"/></g>
+      </g></g>
+      <g stroke="#ffb020" stroke-width="2.5" fill="none" stroke-linecap="round"><path d="M-30 0H-10L-5 6M30 0H10L5 6"/><circle r="2" fill="#ffb020"/></g>
+    </svg>
+    <div class="meters">
+      <div class="meter">STOSS / BESCHL.<b><i id="mAcc"></i></b></div>
+      <div class="meter">DREHUNG<b><i id="mGyro"></i></b></div>
+      <div class="meter">KIPPUNG<b><i id="mTilt"></i></b></div>
+    </div>
+  </div>
+  <div id="live" class="screen" style="margin-top:12px;white-space:pre-line">Sensoren: –</div>
+  <div class="row" style="margin-top:10px"><button id="btnBase">Ruhelage neu messen</button></div>
+  <p id="react"></p>
   <p class="hint">Reagiert auf Anstupsen, Schütteln, Hochheben/Kippen und Drehen von Hand. „Erkunden“: fährt selbstständig und weicht bei Zusammenstößen aus. Joystick oder STOPP beendet das Erkunden.</p>
 </section>
 
+<style>
+.domebox { display:grid; grid-template-columns:110px minmax(0,1fr); gap:14px; align-items:center; }
+#domeDial { width:110px; height:110px; }
+</style>
 <section>
-  <h2>Kuppel und Beine</h2>
-  <div class="kv">
-    <label for="dome">Kuppel <span id="domev">0</span>°</label><input id="dome" type="range" min="-160" max="180" value="0">
+  <h2 data-code="K-04">Kuppel · Beine</h2>
+  <div class="domebox">
+    <svg id="domeDial" viewBox="-55 -55 110 110" aria-label="Kuppel-Kompass">
+      <circle r="52" fill="#03090c" stroke="#000" stroke-width="2"/><circle r="47" fill="none" stroke="#3cd0ff" stroke-opacity=".3"/>
+      <g id="dialTicks" stroke="#3cd0ff" stroke-opacity=".7"></g>
+      <text y="-33" text-anchor="middle" fill="#ffb020" font-size="9" font-family="Share Tech Mono, monospace">0°</text>
+      <g id="domeNeedle"><path d="M0 -40 L5 0 L0 6 L-5 0Z" fill="#ff4a3d"/><path d="M0 6 L4 0 L0 30 L-4 0Z" fill="#5a626e"/></g>
+      <circle r="6" fill="#2b2f36" stroke="#000"/>
+    </svg>
+    <div class="kv" style="grid-template-columns:1fr">
+      <label for="dome">Kuppel <span id="domev">0</span>°</label><input id="dome" type="range" min="-160" max="180" value="0">
+    </div>
   </div>
-  <div class="row" style="margin-top:10px">
+  <div class="row" style="margin-top:12px">
     <button id="domeC">Kuppel mittig</button>
     <button data-leg="2">2 Beine</button>
     <button data-leg="1" class="sel">3 Beine</button>
@@ -106,8 +259,8 @@ input[type=color] { width:56px; height:44px; border:none; background:none; paddi
 </section>
 
 <section>
-  <h2>Licht</h2>
-  <div class="kv">
+  <h2 data-code="L-05">Beleuchtung</h2>
+  <div class="kv kv-led">
     <label for="cFront">Front-LED</label><div class="row"><input id="cFront" type="color" value="#ff0000"><button data-off="front">aus</button><button data-aura="front">Aura</button></div>
     <label for="cBack">Heck-LED</label><div class="row"><input id="cBack" type="color" value="#0055ff"><button data-off="back">aus</button><button data-aura="back">Aura</button></div>
     <label for="auraSpd">Aura-Tempo</label><input id="auraSpd" type="range" min="1" max="20" value="6">
@@ -117,26 +270,27 @@ input[type=color] { width:56px; height:44px; border:none; background:none; paddi
 </section>
 
 <section>
-  <h2>Sounds</h2>
-  <div class="kv" style="margin-bottom:10px">
+  <h2 data-code="T-06">Ton</h2>
+  <div class="kv" style="margin-bottom:12px">
     <label for="vol">Lautstärke</label><input id="vol" type="range" min="0" max="255" value="200">
   </div>
   <div id="sounds" class="grid"></div>
-  <div class="row" style="margin-top:8px"><button id="btnMute">Sound stoppen</button></div>
+  <div class="row" style="margin-top:10px"><button id="btnMute">Sound stoppen</button></div>
 </section>
 
 <section>
-  <h2>Shows (Kopf, Licht und Sound kombiniert)</h2>
+  <h2 data-code="P-07">Shows</h2>
   <div id="shows" class="grid"></div>
-  <div class="row" style="margin-top:8px">
-    <button class="stop" id="btnShowStop" style="flex:1">Show stoppen</button>
+  <div class="row" style="margin-top:12px">
+    <div class="stopwrap" style="flex:1"><button class="stop" id="btnShowStop">Show stoppen</button></div>
   </div>
-  <p class="hint" id="showInfo">Tippe eine Show an. „Wache halten“ läuft, bis du sie stoppst.</p>
+  <p class="hint" id="showInfo">Kopf, Licht und Sound kombiniert. „Wache halten“ läuft, bis du sie stoppst.</p>
 </section>
 
 <section>
-  <h2>Animationen (mit Bewegung und Ton)</h2>
+  <h2 data-code="A-08">Animationen</h2>
   <div id="anims" class="grid"></div>
+  <p class="hint">Fest eingebaute Abläufe mit Bewegung und Ton.</p>
 </section>
 
 </main>
@@ -578,6 +732,27 @@ for (const [name, fn] of SHOWS) {
   b.onclick = () => runShow(name, fn); $('#shows').appendChild(b);
 }
 
+// ---------- Grafik (Radar, Kuppel-Kompass, Lageanzeige) ----------
+{
+  const P2 = (r, a, c = 100) => [c + r * Math.sin(a * Math.PI / 180), c - r * Math.cos(a * Math.PI / 180)];
+  let s = '';
+  for (let a = 0; a < 360; a += 10) { const [x1, y1] = P2(a % 30 ? 86 : 80, a), [x2, y2] = P2(90, a); s += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}"/>`; }
+  $('#ticks').innerHTML = s; s = '';
+  for (let a = -180; a < 180; a += 15) { const [x1, y1] = P2(a % 45 ? 43 : 39, a, 0), [x2, y2] = P2(47, a, 0); s += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}"/>`; }
+  $('#dialTicks').innerHTML = s;
+}
+function setDomeDial(v) { $('#domeNeedle').setAttribute('transform', `rotate(${v})`); }
+$('#dome').addEventListener('input', e => setDomeDial(+e.target.value));
+$('#domeC').addEventListener('click', () => setDomeDial(0));
+function hud(dp, dr, a, gyro) {
+  const cl = (v, m) => Math.max(-m, Math.min(m, v));
+  $('#hzPitch').setAttribute('transform', `translate(0 ${cl(dp * 1.4, 55)})`);
+  $('#hzRot').setAttribute('transform', `rotate(${cl(-dr, 80)})`);
+  $('#mAcc').style.width = Math.min(100, Math.abs(a - 1) * 100) + '%';
+  $('#mGyro').style.width = Math.min(100, gyro / 3) + '%';
+  $('#mTilt').style.width = Math.min(100, Math.max(Math.abs(dp), Math.abs(dr)) * 100 / 45) + '%';
+}
+
 // ---------- Sensoren und Interaktion ----------
 const SENS_MASK = 0x0007e000;   // Lage (pitch, roll, yaw) + Beschleunigung (x, y, z)
 const EXT_MASK = 0x03800000;    // Gyroskop (x, y, z)
@@ -627,7 +802,7 @@ function onSensor(d) {
   const dp = base ? pitch - base.p : 0, dr = base ? roll - base.r : 0;
   const sg = v => (v >= 0 ? '+' : '−') + Math.abs(v).toFixed(0);
   $('#live').textContent = `Kippung ${sg(dp)}° / ${sg(dr)}° (Ruhelage ${base ? base.p.toFixed(0) + '° / ' + base.r.toFixed(0) + '°' : 'wird gemessen …'})\nRichtung ${yaw.toFixed(0)}° · Beschl. ${a.toFixed(2)} g · Drehung ${gz.toFixed(0)}°/s`;
-  $('#live').style.whiteSpace = 'pre-line';
+  hud(dp, dr, a, gyro);
   if (!opt.react || !connected) return;
 
   // Kippen/Hochheben wird auch nach Aktionen geprüft (nicht während Fahrt)
