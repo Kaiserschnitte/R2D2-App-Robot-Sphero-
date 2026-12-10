@@ -86,8 +86,9 @@ input[type=color] { width:56px; height:44px; border:none; background:none; paddi
 <section>
   <h2>Licht</h2>
   <div class="kv">
-    <label for="cFront">Front-LED</label><div class="row"><input id="cFront" type="color" value="#ff0000"><button data-off="front">aus</button></div>
-    <label for="cBack">Heck-LED</label><div class="row"><input id="cBack" type="color" value="#0055ff"><button data-off="back">aus</button></div>
+    <label for="cFront">Front-LED</label><div class="row"><input id="cFront" type="color" value="#ff0000"><button data-off="front">aus</button><button data-aura="front">Aura</button></div>
+    <label for="cBack">Heck-LED</label><div class="row"><input id="cBack" type="color" value="#0055ff"><button data-off="back">aus</button><button data-aura="back">Aura</button></div>
+    <label for="auraSpd">Aura-Tempo</label><input id="auraSpd" type="range" min="1" max="20" value="6">
     <label for="holo">Holo-Projektor</label><input id="holo" type="range" min="0" max="255" value="0">
     <label for="logic">Logik-Display</label><input id="logic" type="range" min="0" max="255" value="255">
   </div>
@@ -326,10 +327,35 @@ const sendLed = w => send(w === 'front' ? P.front(...ledCol(w)) : P.back(...ledC
 function setLedBtn(w) { const b = $('[data-off="' + w + '"]'); b.textContent = ledOn[w] ? 'aus' : 'an'; b.classList.toggle('sel', !ledOn[w]); }
 for (const w of ['front', 'back']) {
   const pick = $(w === 'front' ? '#cFront' : '#cBack');
-  const go = debounce(() => { ledOn[w] = true; setLedBtn(w); sendLed(w); }, 80);
+  const go = debounce(() => { ledOn[w] = true; aura[w] = false; setAuraBtn(w); setLedBtn(w); sendLed(w); }, 80);
   pick.oninput = go; pick.onchange = go;
   $('[data-off="' + w + '"]').onclick = () => { ledOn[w] = !ledOn[w]; setLedBtn(w); sendLed(w); };
 }
+// Aura: Farben wechseln automatisch (Farbkreis), Heck versetzt zur Front
+const aura = { front: false, back: false };
+let hue = 0, auraBusy = false, showActive = false;
+function hsv(h) {
+  const f = n => { const k = (n + h / 60) % 6; return Math.round(255 * (1 - Math.max(0, Math.min(k, 4 - k, 1)))); };
+  return [f(5), f(3), f(1)];
+}
+function setAuraBtn(w) { $('[data-aura="' + w + '"]').classList.toggle('sel', aura[w]); }
+document.querySelectorAll('[data-aura]').forEach(b => b.onclick = () => {
+  const w = b.dataset.aura; aura[w] = !aura[w];
+  if (aura[w]) { ledOn[w] = true; setLedBtn(w); }
+  setAuraBtn(w); if (!aura[w]) sendLed(w);
+});
+setInterval(async () => {
+  hue = (hue + +$('#auraSpd').value) % 360;
+  if (!connected || showActive || auraBusy) return;
+  const f = aura.front && ledOn.front, k = aura.back && ledOn.back;
+  if (!f && !k) return;
+  auraBusy = true;
+  try {
+    if (f && k) await send(P.leds(0x0077, [...hsv(hue), ...hsv((hue + 180) % 360)]));
+    else if (f) await send(P.front(...hsv(hue)));
+    else await send(P.back(...hsv((hue + 180) % 360)));
+  } finally { auraBusy = false; }
+}, 150);
 $('#holo').oninput = debounce(e => send(P.holo(+e.target.value)), 80);
 $('#logic').oninput = debounce(e => send(P.logic(+e.target.value)), 80);
 
@@ -373,14 +399,16 @@ async function restore() {
 }
 async function runShow(name, fn) {
   const id = ++showId;
+  showActive = true;
   drive(0, lastHeading);
   $('#showInfo').textContent = 'Läuft: ' + name;
   try { await fn(makeCtx(id)); }
   catch (e) { if (!(e instanceof Abort)) msg('Show-Fehler: ' + e.message, true); }
   if (id === showId) { $('#showInfo').textContent = 'Fertig: ' + name; }
+  if (id === showId) showActive = false;
   if (connected) await restore();
 }
-$('#btnShowStop').onclick = () => { showId++; send(P.stopAudio()); $('#showInfo').textContent = 'Gestoppt.'; };
+$('#btnShowStop').onclick = () => { showId++; showActive = false; send(P.stopAudio()); $('#showInfo').textContent = 'Gestoppt.'; };
 
 const SHOWS = [
   ['Hallo!', async c => {
