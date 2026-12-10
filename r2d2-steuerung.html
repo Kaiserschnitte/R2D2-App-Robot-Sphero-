@@ -84,7 +84,7 @@ input[type=color] { width:56px; height:44px; border:none; background:none; paddi
   </div>
   <div class="kv" style="margin-top:10px">
     <label for="expSpd">Erkunden-Tempo <span id="expSpdV">70</span></label><input id="expSpd" type="range" min="40" max="160" value="70">
-    <label for="sens">Empfindlichkeit <span id="sensV">5</span></label><input id="sens" type="range" min="1" max="10" value="5">
+    <label for="sens">Empfindlichkeit <span id="sensV">7</span></label><input id="sens" type="range" min="1" max="10" value="7">
   </div>
   <div id="live" style="font:13px/1.6 ui-monospace,Menlo,monospace;color:var(--mut);margin-top:10px">Sensoren: –</div>
   <p id="react" style="font-size:15px;font-weight:600;color:var(--ok);margin:6px 0 0;min-height:1.3em"></p>
@@ -595,7 +595,7 @@ const parser = new P.Parser(p => {
 });
 
 async function startSensors() {
-  await send(P.collisionConfig(0x5a, 0x82, 0x5a, 0x82, 1));
+  await sendCollisionConfig();
   await send(P.collisionNotify(true));
   await send(P.sensorMask(0, SENS_MASK));
   await send(P.extSensorMask(EXT_MASK));
@@ -617,21 +617,22 @@ function onSensor(d) {
   if (!opt.react || !connected) return;
 
   // Kippen/Hochheben wird auch nach Aktionen geprüft (nicht während Fahrt)
-  const tiltNow = Math.abs(pitch) > 35 || Math.abs(roll) > 35;
+  const sv = +$('#sens').value, tiltDeg = 35 - sv * 2;
+  const tiltNow = Math.abs(pitch) > tiltDeg || Math.abs(roll) > tiltDeg;
   if (Date.now() >= movingUntil && Date.now() >= quietUntil && !showActive && !evading && !explore.on) {
     tiltCount = tiltNow ? tiltCount + 1 : 0;
-    if (!tilted && tiltCount >= 3) { tilted = true; return reactTilt(); }
-    if (tilted && !tiltNow && Math.abs(pitch) < 15 && Math.abs(roll) < 15) { tilted = false; return reactLevel(); }
+    if (!tilted && tiltCount >= 2) { tilted = true; return reactTilt(); }
+    if (tilted && !tiltNow && Math.abs(pitch) < tiltDeg / 2 && Math.abs(roll) < tiltDeg / 2) { tilted = false; return reactLevel(); }
   }
   if (busy() || tilted) return;
 
   const s = +$('#sens').value;
-  const nudgeThr = 0.5 - s * 0.04, shakeThr = 1.6 - s * 0.09, spinThr = 260 - s * 15;
+  const nudgeThr = 0.30 - s * 0.025, shakeThr = 1.0 - s * 0.07, spinThr = 200 - s * 15;
   const now = Date.now(), dev = Math.abs(a - 1);
   if (dev > shakeThr) shakeHits.push(now);
-  while (shakeHits.length && now - shakeHits[0] > 1500) shakeHits.shift();
-  if (now - lastReact < 2500) return;
-  if (shakeHits.length >= 3) { shakeHits.length = 0; return reactShake(); }
+  while (shakeHits.length && now - shakeHits[0] > 1200) shakeHits.shift();
+  if (now - lastReact < 1800) return;
+  if (shakeHits.length >= 2) { shakeHits.length = 0; return reactShake(); }
   if (Math.abs(gz) > spinThr) return reactSpin(gz);
   if (dev > nudgeThr) return reactNudge(ay);
 }
@@ -722,6 +723,11 @@ $('#btnReact').onclick = e => { opt.react = !opt.react; e.currentTarget.classLis
 $('#btnAvoid').onclick = e => { opt.avoid = !opt.avoid; e.currentTarget.classList.toggle('sel', opt.avoid); said(opt.avoid ? 'Ausweichen an' : 'Ausweichen aus'); };
 $('#expSpd').oninput = e => $('#expSpdV').textContent = e.target.value;
 $('#sens').oninput = e => $('#sensV').textContent = e.target.value;
+$('#sens').onchange = () => { if (connected) sendCollisionConfig(); };
+function sendCollisionConfig() {
+  const thr = Math.max(20, 110 - +$('#sens').value * 8);  // kleiner = empfindlicher
+  return send(P.collisionConfig(thr, thr, thr, thr, 1));
+}
 
 if (!navigator.bluetooth) msg('Hinweis: Web-Bluetooth fehlt hier. Auf dem iPhone die Seite in Bluefy öffnen.', true);
 }
