@@ -73,6 +73,24 @@ input[type=color] { width:56px; height:44px; border:none; background:none; paddi
   <p class="hint">„Vorne = jetzt“: R2-D2 so hinstellen, dass er von dir wegschaut, dann tippen.</p>
 </section>
 
+<section id="interSec">
+  <h2>Interaktiv (Sensoren)</h2>
+  <div class="row">
+    <button id="btnReact" class="sel">Auf Bewegung reagieren</button>
+    <button id="btnAvoid" class="sel">Bei Anstoßen ausweichen</button>
+  </div>
+  <div class="row" style="margin-top:8px">
+    <button id="btnExplore" class="pri" style="flex:1">Erkunden starten</button>
+  </div>
+  <div class="kv" style="margin-top:10px">
+    <label for="expSpd">Erkunden-Tempo <span id="expSpdV">70</span></label><input id="expSpd" type="range" min="40" max="160" value="70">
+    <label for="sens">Empfindlichkeit <span id="sensV">5</span></label><input id="sens" type="range" min="1" max="10" value="5">
+  </div>
+  <div id="live" style="font:13px/1.6 ui-monospace,Menlo,monospace;color:var(--mut);margin-top:10px">Sensoren: –</div>
+  <p id="react" style="font-size:15px;font-weight:600;color:var(--ok);margin:6px 0 0;min-height:1.3em"></p>
+  <p class="hint">Reagiert auf Anstupsen, Schütteln, Hochheben/Kippen und Drehen von Hand. „Erkunden“: fährt selbstständig und weicht bei Zusammenstößen aus. Joystick oder STOPP beendet das Erkunden.</p>
+</section>
+
 <section>
   <h2>Kuppel und Beine</h2>
   <div class="kv">
@@ -151,6 +169,40 @@ const P = {
   },
   u16: v => [(v >> 8) & 0xff, v & 0xff],
   f32: v => { const b = new DataView(new ArrayBuffer(4)); b.setFloat32(0, v, false); return [...new Uint8Array(b.buffer)]; },
+  u32: v => [(v >>> 24) & 0xff, (v >>> 16) & 0xff, (v >>> 8) & 0xff, v & 0xff],
+  // Sensoren
+  sensorMask(interval, mask) { return this.build(0x18, 0x00, [...this.u16(interval), 0, ...this.u32(mask)]); },
+  extSensorMask(mask)        { return this.build(0x18, 0x0c, this.u32(mask)); },
+  collisionConfig(xt, yt, xs, ys, dead) { return this.build(0x18, 0x11, [1, xt, yt, xs, ys, dead]); },
+  collisionNotify(on)        { return this.build(0x18, 0x14, [on ? 1 : 0]); },
+  // Eingehende Pakete zerlegen: liefert {flags, did, cid, seq, err, data}
+  Parser: class {
+    constructor(onPacket) { this.buf = []; this.on = onPacket; }
+    feed(bytes) {
+      for (const b of bytes) {
+        if (b === 0x8d) { this.buf = [b]; continue; }
+        if (!this.buf.length) continue;
+        this.buf.push(b);
+        if (b === 0xd8) { const p = this.parse(this.buf); this.buf = []; if (p) this.on(p); }
+      }
+    }
+    parse(raw) {
+      const u = [];
+      for (let i = 1; i < raw.length - 1; i++) {
+        let b = raw[i];
+        if (b === 0xab) { const n = raw[++i]; b = n === 0x23 ? 0xab : n === 0x05 ? 0x8d : n === 0x50 ? 0xd8 : -1; if (b < 0) return null; }
+        u.push(b);
+      }
+      const chk = u.pop(); let sum = 0; for (const b of u) sum += b;
+      if ((~sum & 0xff) !== chk) return null;
+      let i = 0; const flags = u[i++];
+      if (flags & 0x10) i++;
+      if (flags & 0x20) i++;
+      const did = u[i++], cid = u[i++], seq = u[i++];
+      const err = (flags & 0x01) ? u[i++] : 0;
+      return { flags, did, cid, seq, err, data: new Uint8Array(u.slice(i)) };
+    }
+  },
   wake()            { return this.build(0x13, 0x0d); },
   sleep()           { return this.build(0x13, 0x01); },
   drive(speed, heading) {
@@ -219,7 +271,15 @@ async function pumpDrive() {
   while (pendingDrive) { const d = pendingDrive; pendingDrive = null; await send(P.drive(d.speed, d.heading)); }
   driveBusy = false;
 }
-function drive(speed, heading) { pendingDrive = { speed, heading }; pumpDrive(); }
+let movingUntil = 0, evading = false, lastSpeed = 0, startedAt = 0;
+function drive(speed, heading, force) {
+  if (evading && !force) return;
+  if (speed !== 0 && lastSpeed === 0) startedAt = Date.now();
+  lastSpeed = speed;
+  movingUntil = Date.now() + (speed !== 0 ? 60000 : 1500);
+  if (speed === 0) movingUntil = Date.now() + 1500;
+  pendingDrive = { speed, heading }; pumpDrive();
+}
 
 function setConnected(on) {
   connected = on;
@@ -263,12 +323,16 @@ async function connect() {
     await step('Handshake senden', () => writeDos(dos, new TextEncoder().encode('usetheforce...band')));
     const api = await step('Dienst 0001 holen', () => gatt.getPrimaryService(P.SVC_API));
     chr = await step('Befehls-Merkmal holen', () => api.getCharacteristic(P.CHR_API));
-    try { await step('Benachrichtigungen an', () => chr.startNotifications(), 5000); } catch (e) { /* nicht zwingend */ }
+    try {
+      chr.addEventListener('characteristicvaluechanged', ev => parser.feed(new Uint8Array(ev.target.value.buffer)));
+      await step('Benachrichtigungen an', () => chr.startNotifications(), 5000);
+    } catch (e) { /* nicht zwingend */ }
     P.seq = 0;
     await step('Aufwecken', () => send(P.wake()));
     await new Promise(r => setTimeout(r, 400));
     await step('3 Beine', () => send(P.leg(1)));
     await send(P.volume(+$('#vol').value));
+    try { await step('Sensoren starten', () => startSensors(), 8000); } catch (e) { log('Sensoren nicht verfügbar', true); }
     setConnected(true);
     msg('Verbunden mit ' + (dev.name || 'R2-D2') + '.');
   } catch (e) {
@@ -299,14 +363,16 @@ function readJoy(e) {
   const heading = Math.round((Math.atan2(x, -y) * 180 / Math.PI + 360) % 360);
   cur = { heading, speed: mag < 0.12 ? 0 : Math.round(mag * +$('#spd').value) };
 }
-function tick() { if (cur) { if (cur.speed > 0) lastHeading = cur.heading; drive(cur.speed, cur.speed > 0 ? cur.heading : lastHeading); } }
+let joyBlocked = false;
+function tick() { if (cur && !joyBlocked) { if (cur.speed > 0) lastHeading = cur.heading; drive(cur.speed, cur.speed > 0 ? cur.heading : lastHeading); } }
 joy.addEventListener('pointerdown', e => {
   if (!connected) return;
+  if (explore.on) stopExplore();
   if (leg !== 1) { send(P.leg(1)); setLeg(1); }
   dragging = true; joy.setPointerCapture(e.pointerId); readJoy(e); tick(); timer = setInterval(tick, 150);
 });
 joy.addEventListener('pointermove', e => { if (dragging) readJoy(e); });
-function release() { if (!dragging) return; dragging = false; clearInterval(timer); cur = null; placeKnob(0, 0); drive(0, lastHeading); }
+function release() { joyBlocked = false; if (!dragging) return; dragging = false; clearInterval(timer); cur = null; placeKnob(0, 0); drive(0, lastHeading); }
 joy.addEventListener('pointerup', release);
 joy.addEventListener('pointercancel', release);
 $('#spd').oninput = e => $('#spdv').textContent = e.target.value;
@@ -320,17 +386,17 @@ function confirmBtn(btn, text, p) {
     moveInfoT = setTimeout(() => { el.textContent = ''; }, 3000);
   });
 }
-$('#btnStop').onclick = e => { release(); drive(0, lastHeading); confirmBtn(e.currentTarget, 'Gestoppt', send(P.leg(0))); };
+$('#btnStop').onclick = e => { if (explore.on) stopExplore(); release(); drive(0, lastHeading); confirmBtn(e.currentTarget, 'Gestoppt', send(P.leg(0))); };
 $('#btnAim').onclick = e => { lastHeading = 0; confirmBtn(e.currentTarget, 'Vorne gespeichert – diese Richtung ist jetzt „vorne“', send(P.resetYaw())); };
 
 // ---------- Kuppel und Beine ----------
 const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
-const sendDome = debounce(v => send(P.dome(v)), 120);
+const sendDome = debounce(v => { quiet(2000); send(P.dome(v)); }, 120);
 $('#dome').oninput = e => { $('#domev').textContent = e.target.value; sendDome(+e.target.value); };
 $('#domeC').onclick = () => { $('#dome').value = 0; $('#domev').textContent = 0; send(P.dome(0)); };
 function setLeg(v) { leg = v; document.querySelectorAll('[data-leg]').forEach(b => b.classList.toggle('sel', +b.dataset.leg === v)); $('#btnWaddle').classList.toggle('sel', v === 3); }
-document.querySelectorAll('[data-leg]').forEach(b => b.onclick = () => { drive(0, lastHeading); const v = +b.dataset.leg; send(P.leg(v)); setLeg(v); });
-$('#btnWaddle').onclick = () => { drive(0, lastHeading); const v = leg === 3 ? 0 : 3; send(P.leg(v)); setLeg(v === 0 ? 1 : 3); if (v === 0) send(P.leg(1)); };
+document.querySelectorAll('[data-leg]').forEach(b => b.onclick = () => { quiet(4000); drive(0, lastHeading); const v = +b.dataset.leg; send(P.leg(v)); setLeg(v); });
+$('#btnWaddle').onclick = () => { drive(0, lastHeading); const v = leg === 3 ? 0 : 3; quietUntil = Date.now() + (v === 3 ? 3600000 : 3000); send(P.leg(v)); setLeg(v === 0 ? 1 : 3); if (v === 0) send(P.leg(1)); };
 
 // ---------- Licht ----------
 const rgb = h => [1, 3, 5].map(i => parseInt(h.substr(i, 2), 16));
@@ -376,7 +442,7 @@ $('#logic').oninput = debounce(e => send(P.logic(+e.target.value)), 80);
 function fill(box, list, make) {
   for (const [label, id] of list) {
     const b = document.createElement('button'); b.textContent = label;
-    b.onclick = () => { auraPauseUntil = Date.now() + 6000; send(make(id)); }; box.appendChild(b);
+    b.onclick = () => { auraPauseUntil = Date.now() + 6000; quiet(7000); send(make(id)); }; box.appendChild(b);
   }
 }
 fill($('#sounds'), SOUNDS, id => P.sound(id));
@@ -420,6 +486,7 @@ async function runShow(name, fn) {
   if (id === showId) { $('#showInfo').textContent = 'Fertig: ' + name; }
   if (id === showId) showActive = false;
   if (connected) await restore();
+  quiet(2500);
 }
 $('#btnShowStop').onclick = () => { showId++; showActive = false; send(P.stopAudio()); $('#showInfo').textContent = 'Gestoppt.'; };
 
@@ -509,6 +576,152 @@ for (const [name, fn] of SHOWS) {
   const b = document.createElement('button'); b.textContent = name;
   b.onclick = () => runShow(name, fn); $('#shows').appendChild(b);
 }
+
+// ---------- Sensoren und Interaktion ----------
+const SENS_MASK = 0x0007e000;   // Lage (pitch, roll, yaw) + Beschleunigung (x, y, z)
+const EXT_MASK = 0x03800000;    // Gyroskop (x, y, z)
+const opt = { react: true, avoid: true };
+const explore = { on: false, heading: 0, timer: null };
+let quietUntil = 0, lastReact = 0, tilted = false, tiltCount = 0;
+const shakeHits = [];
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const rnd = (a, b) => a + Math.floor(Math.random() * (b - a + 1));
+const pick = a => a[rnd(0, a.length - 1)];
+const HIT = [1623, 1628, 1635, 1642, 1647, 1653];
+
+const parser = new P.Parser(p => {
+  if (p.did === 0x18 && p.cid === 0x02 && p.seq === 0xff) onSensor(p.data);
+  else if (p.did === 0x18 && p.cid === 0x12 && p.seq === 0xff) onCollision(p.data);
+});
+
+async function startSensors() {
+  await send(P.collisionConfig(0x5a, 0x82, 0x5a, 0x82, 1));
+  await send(P.collisionNotify(true));
+  await send(P.sensorMask(0, SENS_MASK));
+  await send(P.extSensorMask(EXT_MASK));
+  await send(P.sensorMask(150, SENS_MASK));
+}
+
+function quiet(ms) { quietUntil = Math.max(quietUntil, Date.now() + ms); }
+function busy() { return Date.now() < movingUntil || Date.now() < quietUntil || showActive || evading || explore.on; }
+function said(t) { const r = $('#react'); r.textContent = t; clearTimeout(said.t); said.t = setTimeout(() => r.textContent = '', 4000); }
+
+function onSensor(d) {
+  if (d.length < 36) return;
+  const v = new DataView(d.buffer, d.byteOffset, d.byteLength);
+  const f = i => v.getFloat32(i * 4);
+  const pitch = f(0), roll = f(1), yaw = f(2), ax = f(3), ay = f(4), az = f(5), gx = f(6), gy = f(7), gz = f(8);
+  const a = Math.hypot(ax, ay, az), gyro = Math.hypot(gx, gy, gz);
+  $('#live').textContent = `Neigung ${pitch.toFixed(0)}° / ${roll.toFixed(0)}° · Richtung ${yaw.toFixed(0)}°\nBeschl. ${a.toFixed(2)} g · Drehung ${gz.toFixed(0)}°/s`;
+  $('#live').style.whiteSpace = 'pre-line';
+  if (!opt.react || !connected) return;
+
+  // Kippen/Hochheben wird auch nach Aktionen geprüft (nicht während Fahrt)
+  const tiltNow = Math.abs(pitch) > 35 || Math.abs(roll) > 35;
+  if (Date.now() >= movingUntil && Date.now() >= quietUntil && !showActive && !evading && !explore.on) {
+    tiltCount = tiltNow ? tiltCount + 1 : 0;
+    if (!tilted && tiltCount >= 3) { tilted = true; return reactTilt(); }
+    if (tilted && !tiltNow && Math.abs(pitch) < 15 && Math.abs(roll) < 15) { tilted = false; return reactLevel(); }
+  }
+  if (busy() || tilted) return;
+
+  const s = +$('#sens').value;
+  const nudgeThr = 0.5 - s * 0.04, shakeThr = 1.6 - s * 0.09, spinThr = 260 - s * 15;
+  const now = Date.now(), dev = Math.abs(a - 1);
+  if (dev > shakeThr) shakeHits.push(now);
+  while (shakeHits.length && now - shakeHits[0] > 1500) shakeHits.shift();
+  if (now - lastReact < 2500) return;
+  if (shakeHits.length >= 3) { shakeHits.length = 0; return reactShake(); }
+  if (Math.abs(gz) > spinThr) return reactSpin(gz);
+  if (dev > nudgeThr) return reactNudge(ay);
+}
+
+async function reaction(name, fn) {
+  lastReact = Date.now(); quiet(4000); said(name);
+  try { await fn(); } catch (e) { /* ignorieren */ }
+  quiet(2500);
+}
+const reactNudge = side => reaction('Angestupst! 👋', async () => {
+  const a = side >= 0 ? 70 : -70;
+  await send(P.sound(pick([2813, 2841, 2856, 3302])));
+  await send(P.dome(a)); await send(P.logic(255)); await sleep(1300);
+  await send(P.dome(+$('#dome').value)); await send(P.logic(+$('#logic').value));
+});
+const reactShake = () => reaction('Geschüttelt! 😵', async () => {
+  auraPauseUntil = Date.now() + 5000;
+  await send(P.sound(pick([3797, 3810, 1910])));
+  for (let i = 0; i < 6; i++) { await send(P.leds(0x0077, i % 2 ? [255, 0, 0, 255, 0, 0] : [0, 0, 0, 0, 0, 0])); await send(P.dome(i % 2 ? 40 : -40)); await sleep(150); }
+  await send(P.dome(+$('#dome').value)); await restoreLeds();
+});
+const reactSpin = gz => reaction('Wiiiee, ich dreh mich! 🌀', async () => {
+  auraPauseUntil = Date.now() + 3000;
+  await send(P.sound(pick([2600, 2708, 2726, 2919])));
+  for (let v = 0; v < 6; v++) { const c = hsv((v * 60) % 360); await send(P.leds(0x0077, [...c, ...c])); await sleep(120); }
+  await restoreLeds();
+});
+const reactTilt = () => reaction('Hilfe, setz mich ab! 😱', async () => {
+  auraPauseUntil = Date.now() + 4000;
+  await send(P.sound(pick([1737, 1809, 3797])));
+  for (let i = 0; i < 4; i++) { await send(P.leds(0x0077, [255, 0, 0, 255, 0, 0])); await send(P.holo(255)); await sleep(200); await send(P.leds(0x0077, [0, 0, 0, 0, 0, 0])); await send(P.holo(0)); await sleep(200); }
+  await restoreLeds();
+});
+const reactLevel = () => reaction('Puh, wieder sicher. 😌', async () => {
+  await send(P.sound(pick([3302, 3394, 3439])));
+  await send(P.logic(255)); await sleep(600); await send(P.logic(+$('#logic').value));
+});
+async function restoreLeds() { await sendLed('front'); await sendLed('back'); await send(P.holo(+$('#holo').value)); }
+
+// Zusammenstoß
+async function onCollision(d) {
+  if (!connected || evading) return;
+  if (Date.now() - startedAt < 500) return; // Anfahr-Ruck ignorieren
+  const driving = lastSpeed !== 0 || explore.on;
+  if (!driving) { if (opt.react && !busy()) reactNudge(1); return; }
+  if (!opt.avoid && !explore.on) { said('Bumm! 💥'); send(P.sound(pick(HIT))); return; }
+  evading = true; if (dragging) joyBlocked = true; said('Hindernis! Ich weiche aus. 💥' + (dragging ? ' Joystick kurz loslassen.' : ''));
+  const h0 = explore.on ? explore.heading : lastHeading;
+  try {
+    drive(0, h0, true);
+    auraPauseUntil = Date.now() + 3000;
+    send(P.sound(pick(HIT)));
+    await send(P.leds(0x0077, [255, 0, 0, 255, 0, 0]));
+    await sleep(300);
+    drive(-70, h0, true); await sleep(700);
+    drive(0, h0, true); await sleep(200);
+    const nh = (h0 + rnd(110, 250)) % 360;
+    drive(0, nh, true); await sleep(700);           // auf der Stelle drehen
+    if (explore.on) explore.heading = nh; else lastHeading = nh;
+    await restoreLeds();
+  } finally { evading = false; if (explore.on) drive(+$('#expSpd').value, explore.heading); }
+}
+
+// Erkunden
+function startExplore() {
+  if (!connected) return;
+  if (leg !== 1) { send(P.leg(1)); setLeg(1); }
+  explore.on = true; explore.heading = lastHeading;
+  $('#btnExplore').textContent = 'Erkunden stoppen'; $('#btnExplore').classList.replace('pri', 'stop');
+  send(P.sound(pick([2586, 2600])));
+  said('Ich erkunde die Gegend … 🚀');
+  explore.timer = setInterval(() => {
+    if (!explore.on || evading) return;
+    if (Math.random() < 0.06) { explore.heading = (explore.heading + rnd(-60, 60) + 360) % 360; }
+    if (Math.random() < 0.04) send(P.sound(pick([1950, 2061, 2174, 2813])));
+    drive(+$('#expSpd').value, explore.heading);
+  }, 500);
+}
+function stopExplore() {
+  explore.on = false; clearInterval(explore.timer);
+  lastHeading = explore.heading;
+  drive(0, explore.heading, true);
+  $('#btnExplore').textContent = 'Erkunden starten'; $('#btnExplore').classList.replace('stop', 'pri');
+  said('Erkunden beendet.');
+}
+$('#btnExplore').onclick = () => explore.on ? stopExplore() : startExplore();
+$('#btnReact').onclick = e => { opt.react = !opt.react; e.currentTarget.classList.toggle('sel', opt.react); said(opt.react ? 'Reaktionen an' : 'Reaktionen aus'); };
+$('#btnAvoid').onclick = e => { opt.avoid = !opt.avoid; e.currentTarget.classList.toggle('sel', opt.avoid); said(opt.avoid ? 'Ausweichen an' : 'Ausweichen aus'); };
+$('#expSpd').oninput = e => $('#expSpdV').textContent = e.target.value;
+$('#sens').oninput = e => $('#sensV').textContent = e.target.value;
 
 if (!navigator.bluetooth) msg('Hinweis: Web-Bluetooth fehlt hier. Auf dem iPhone die Seite in Bluefy öffnen.', true);
 }
